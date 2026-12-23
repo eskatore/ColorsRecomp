@@ -962,6 +962,89 @@ int main(int argc, char** argv)
         dialog.error = std::move(error);
       }
     }
+    // Saves a changed copy of the settings; the old ones stay on failure.
+    const auto apply_settings = [&](const auto& change) {
+      auto updated = config;
+      change(updated);
+      updated.show_fps_in_title = show_fps_in_title;
+      updated.controller = selected_controller;
+      std::string error;
+      if (moderngekko::frontend::SaveConfig(user_directory, updated, &error))
+      {
+        config = std::move(updated);
+        for (int i = 0; i < static_cast<int>(anti_aliasing_options.size()); ++i)
+        {
+          if (config.anti_aliasing == anti_aliasing_options[i])
+            anti_aliasing_index = i;
+        }
+        return;
+      }
+      std::lock_guard lock(dialog.mutex);
+      dialog.error = std::move(error);
+    };
+    ImGui::Spacing();
+    ImGui::TextUnformatted("Performance profile");
+    struct Profile
+    {
+      const char* name;
+      float resolution_scale;
+      const char* anti_aliasing;
+      int anisotropic_filtering;
+    };
+    static constexpr std::array profiles{
+        Profile{"Battery", 0.5f, "None", 1},
+        Profile{"Balanced", 1.0f, "None", 4},
+        Profile{"Quality", 1.0f, "MSAAx4", 16},
+    };
+    for (const Profile& profile : profiles)
+    {
+      if (&profile != &profiles.front())
+        ImGui::SameLine();
+      if (ImGui::Button(profile.name))
+      {
+        apply_settings([&](auto& updated) {
+          updated.resolution_scale = profile.resolution_scale;
+          updated.anti_aliasing = profile.anti_aliasing;
+          updated.anisotropic_filtering = profile.anisotropic_filtering;
+        });
+      }
+    }
+    ImGui::Spacing();
+    ImGui::TextUnformatted("Picture shape");
+    static constexpr std::array aspect_ratios{"Fill", "16:9", "4:3"};
+    static constexpr std::array aspect_labels{"Fill the screen (wider view)", "16:9 with bars",
+                                              "4:3 with bars"};
+    for (std::size_t i = 0; i < aspect_ratios.size(); ++i)
+    {
+      if (i != 0)
+        ImGui::SameLine();
+      if (ImGui::RadioButton(aspect_labels[i], config.aspect_ratio == aspect_ratios[i]))
+        apply_settings([&](auto& updated) { updated.aspect_ratio = aspect_ratios[i]; });
+    }
+    ImGui::Spacing();
+    bool enable_60fps = config.enable_60fps;
+    if (ImGui::Checkbox("60 FPS", &enable_60fps))
+      apply_settings([&](auto& updated) { updated.enable_60fps = enable_60fps; });
+    ImGui::SameLine();
+    bool vsync = config.vsync;
+    if (ImGui::Checkbox("VSync", &vsync))
+      apply_settings([&](auto& updated) { updated.vsync = vsync; });
+    ImGui::Spacing();
+    ImGui::TextUnformatted("Anisotropic filtering");
+    ImGui::SetNextItemWidth(260 * scale);
+    if (ImGui::BeginCombo("##anisotropic_filtering",
+                          (std::to_string(config.anisotropic_filtering) + "x").c_str()))
+    {
+      for (const int level : {1, 2, 4, 8, 16})
+      {
+        if (ImGui::Selectable((std::to_string(level) + "x").c_str(),
+                              config.anisotropic_filtering == level))
+        {
+          apply_settings([&](auto& updated) { updated.anisotropic_filtering = level; });
+        }
+      }
+      ImGui::EndCombo();
+    }
     ImGui::Spacing();
     ImGui::TextUnformatted("Anti-aliasing");
     ImGui::SetNextItemWidth(260 * scale);

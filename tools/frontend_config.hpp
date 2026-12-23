@@ -27,7 +27,10 @@ struct ConfigResult {
   float resolution_scale = 1;
   bool fullscreen = true;
   bool vsync = true;
-  bool widescreen_hack = false;
+  // "Fill" renders a wider view so any window or display shape is covered
+  // without distortion; "16:9" and "4:3" keep the original shapes with bars.
+  std::string aspect_ratio = "Fill";
+  int anisotropic_filtering = 4;
   bool enable_60fps = true;
   std::string anti_aliasing = "None";
   bool graphics_mods = true;

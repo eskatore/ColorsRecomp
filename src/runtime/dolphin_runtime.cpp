@@ -38,6 +38,9 @@
 #include "VideoCommon/VideoConfig.h"
 #include "automation_protocol.hpp"
 #include "dolphin_runtime_internal.hpp"
+#ifdef MODERNGEKKO_IOS
+#include "ios_host.hpp"
+#endif
 #include "moderngekko/cpu_state.h"
 #include "moderngekko/mod_loader.hpp"
 #include "moderngekko/module_loader.hpp"
@@ -838,6 +841,69 @@ void AutomationLoop(Runtime& runtime, ImplT& impl, std::stop_token stop_token)
 
 }  // namespace
 
+namespace {
+// Dolphin picks these up between frames, so they also apply to a running game.
+void ApplyGraphicsSettings(const GraphicsSettings &graphics) {
+  // The game draws for 16:9. For any other shape the projection is widened to
+  // match, so the player sees more of the level instead of a distorted image.
+  const std::string &aspect_ratio = graphics.aspect_ratio;
+  const bool fill_window = aspect_ratio == "Fill";
+  Config::SetBase(Config::GFX_ASPECT_RATIO,
+                  fill_window             ? AspectMode::Stretch
+                  : aspect_ratio == "4:3" ? AspectMode::ForceStandard
+                                          : AspectMode::ForceWide);
+  Config::SetBase(Config::GFX_WIDESCREEN_HACK, fill_window || aspect_ratio == "4:3");
+  const auto anisotropy = [&] {
+    switch (graphics.anisotropic_filtering) {
+    case 16:
+      return AnisotropicFilteringMode::Force16x;
+    case 8:
+      return AnisotropicFilteringMode::Force8x;
+    case 4:
+      return AnisotropicFilteringMode::Force4x;
+    case 2:
+      return AnisotropicFilteringMode::Force2x;
+    default:
+      return AnisotropicFilteringMode::Default;
+    }
+  }();
+  Config::SetBase(Config::GFX_ENHANCE_MAX_ANISOTROPY, anisotropy);
+  Config::SetBase(Config::GFX_MODS_ENABLE, graphics.graphics_mods);
+  Config::SetBase(Config::GFX_HIRES_TEXTURES,
+                  graphics.custom_textures);
+  Config::SetBase(Config::GFX_CACHE_HIRES_TEXTURES,
+                  graphics.custom_textures);
+
+  // Render the EFB at the window's draw-rectangle size, then apply the user's
+  // fractional scale on top of it. This keeps the picture filling the window
+  // while allowing e.g. 1080p at 80% to render internally at 1536x864.
+  const float internal_resolution_scale =
+      std::clamp(graphics.internal_resolution_scale.value_or(1.0f),
+                 0.5f, 2.0f);
+  Config::SetBase(Config::GFX_EFB_SCALE, EFB_SCALE_EXACT_WINDOW);
+  Config::SetBase(Config::GFX_EFB_SCALE_MULTIPLIER, internal_resolution_scale);
+  std::fprintf(stderr, "[video] internal resolution: %.0f%% of window size\n",
+               internal_resolution_scale * 100.0f);
+  const AntiAliasingSelection anti_aliasing =
+      ParseAntiAliasingSelection(graphics.anti_aliasing);
+  Config::SetBase(Config::GFX_MSAA, anti_aliasing.samples);
+  Config::SetBase(Config::GFX_SSAA, anti_aliasing.supersampling);
+  if (anti_aliasing.samples <= 1)
+    std::fprintf(stderr, "[video] anti-aliasing: none\n");
+  else
+    std::fprintf(stderr, "[video] anti-aliasing: %ux %s\n",
+                 anti_aliasing.samples,
+                 anti_aliasing.supersampling ? "SSAA" : "MSAA");
+}
+
+void ApplyStatsOverlay(bool show) {
+  Config::SetBase(Config::GFX_SHOW_FPS, show);
+  Config::SetBase(Config::GFX_SHOW_VPS, show);
+  Config::SetBase(Config::GFX_SHOW_SPEED, show);
+  Config::SetBase(Config::GFX_SHOW_INTERNAL_RESOLUTION, show);
+}
+} // namespace
+
 struct Runtime::Impl {
   RuntimeConfig config;
   GameMetadata metadata;
@@ -956,25 +1022,14 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
   }
   Config::SetBase(Config::MAIN_FULLSCREEN, impl->config.fullscreen);
   Config::SetBase(Config::GFX_VSYNC, impl->config.vsync);
-  if (impl->config.graphics.widescreen_hack) {
-    Config::SetBase(Config::GFX_ASPECT_RATIO, AspectMode::Stretch);
-    Config::SetBase(Config::GFX_WIDESCREEN_HACK, true);
-  }
-  Config::SetBase(Config::GFX_MODS_ENABLE, impl->config.graphics.graphics_mods);
-  Config::SetBase(Config::GFX_HIRES_TEXTURES,
-                  impl->config.graphics.custom_textures);
-  Config::SetBase(Config::GFX_CACHE_HIRES_TEXTURES,
-                  impl->config.graphics.custom_textures);
+  ApplyGraphicsSettings(impl->config.graphics);
   std::fprintf(stderr, "[video] graphics mods %s; custom textures %s\n",
                impl->config.graphics.graphics_mods ? "enabled" : "disabled",
                impl->config.graphics.custom_textures ? "enabled" : "disabled");
 
   // Game stats
-  Config::SetBase(Config::GFX_SHOW_FPS, impl->config.show_stats);
-  Config::SetBase(Config::GFX_SHOW_VPS, impl->config.show_stats);
-  Config::SetBase(Config::GFX_SHOW_SPEED, impl->config.show_stats);
-  Config::SetBase(Config::GFX_SHOW_INTERNAL_RESOLUTION, impl->config.show_stats);
-  
+  ApplyStatsOverlay(impl->config.show_stats);
+
   // Hide Dolphin's on-screen notifications
   Config::SetBase(Config::MAIN_OSD_MESSAGES, false);
 
@@ -994,6 +1049,10 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
 #ifdef _WIN32
   else
     impl->platform = Platform::CreateWin32Platform();
+#endif
+#ifdef MODERNGEKKO_IOS
+  else
+    impl->platform = ios::CreatePlatform();
 #endif
 #ifdef MODERNGEKKO_HAVE_COCOA
   else impl->platform = Platform::CreateMacOSPlatform();
@@ -1042,6 +1101,10 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
     }
     impl->automation_registered = true;
   }
+#ifdef MODERNGEKKO_IOS
+  // Touch controls sit on top of whatever controller is connected to port 1.
+  ciface::Touch::RegisterGameCubeInputOverrider(0);
+#endif
   impl->platform->SetTitle(impl->title);
 
   Config::SetBase(Config::MAIN_CPU_CORE, SelectCPUCore());
@@ -1050,6 +1113,8 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
   // stays on the CPU thread while the GPU thread consumes the FIFO in parallel.
   Config::SetBase(Config::MAIN_CPU_THREAD, true);
   std::fprintf(stderr, "[runtime] dual core enabled (separate CPU/GPU threads)\n");
+  // The game does not depend on the drive being slow, so spare the player that.
+  Config::SetBase(Config::MAIN_FAST_DISC_SPEED, true);
   Config::SetBase(Config::MAIN_STATICRECOMP_IDLE_PC,
                   ResolveIdlePc(impl->metadata.disc_id));
   if (!impl->config.graphics.backend.empty())
@@ -1057,26 +1122,6 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
   else if (impl->config.headless)
     Config::SetBase(Config::MAIN_GFX_BACKEND, std::string("Null"));
   Config::SetBase(Config::GFX_CROP_TO_ASPECT_RATIO, true);
-  // Render the EFB at the window's draw-rectangle size, then apply the user's
-  // fractional scale on top of it. This keeps the picture filling the window
-  // while allowing e.g. 1080p at 80% to render internally at 1536x864.
-  const float internal_resolution_scale =
-      std::clamp(impl->config.graphics.internal_resolution_scale.value_or(1.0f),
-                 0.5f, 2.0f);
-  Config::SetBase(Config::GFX_EFB_SCALE, EFB_SCALE_EXACT_WINDOW);
-  Config::SetBase(Config::GFX_EFB_SCALE_MULTIPLIER, internal_resolution_scale);
-  std::fprintf(stderr, "[video] internal resolution: %.0f%% of window size\n",
-               internal_resolution_scale * 100.0f);
-  const AntiAliasingSelection anti_aliasing =
-      ParseAntiAliasingSelection(impl->config.graphics.anti_aliasing);
-  Config::SetBase(Config::GFX_MSAA, anti_aliasing.samples);
-  Config::SetBase(Config::GFX_SSAA, anti_aliasing.supersampling);
-  if (anti_aliasing.samples <= 1)
-    std::fprintf(stderr, "[video] anti-aliasing: none\n");
-  else
-    std::fprintf(stderr, "[video] anti-aliasing: %ux %s\n",
-                 anti_aliasing.samples,
-                 anti_aliasing.supersampling ? "SSAA" : "MSAA");
   Config::SetBase(Config::GFX_SHADER_CACHE, true);
   Config::SetBase(Config::GFX_SHADER_COMPILATION_MODE,
                   ShaderCompilationMode::AsynchronousUberShaders);
@@ -1089,7 +1134,7 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
              !std::ranges::contains(audio_backends,
                                     impl->config.audio.backend)) {
     constexpr std::array preferred_backends = {
-        BACKEND_CUBEB, BACKEND_PULSEAUDIO, BACKEND_ALSA};
+        BACKEND_AUDIOUNIT, BACKEND_CUBEB, BACKEND_PULSEAUDIO, BACKEND_ALSA};
     const auto preferred =
         std::ranges::find_if(preferred_backends, [&](const char *backend) {
           return std::ranges::contains(audio_backends, backend);
@@ -1148,6 +1193,9 @@ Runtime::~Runtime() {
     }
     m_impl->automation_registered = false;
   }
+#ifdef MODERNGEKKO_IOS
+  ciface::Touch::UnregisterGameCubeInputOverrider(0);
+#endif
   m_impl->gamepad_hotplug_hook = {};
   m_impl->state_hook = {};
   if (m_impl->controllers_initialized)
@@ -1308,6 +1356,13 @@ std::optional<RuntimeError> Runtime::Resume() {
                         "runtime is not running"};
   Core::SetState(Core::System::GetInstance(), Core::State::Running);
   return {};
+}
+
+void Runtime::UpdateGraphics(const GraphicsSettings &graphics, bool show_stats) {
+  Core::QueueHostJob([graphics, show_stats](Core::System &) {
+    ApplyGraphicsSettings(graphics);
+    ApplyStatsOverlay(show_stats);
+  });
 }
 
 const RuntimeConfig &Runtime::GetConfig() const { return m_impl->config; }

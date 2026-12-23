@@ -8,8 +8,9 @@ project(colors_module_wrapper C)
 # chunk tables and the GXRuntime CPU objects; duplicating that glue here would
 # let the ABI drift.  Instead this wrapper adds the template as a subproject
 # and injects two small sources: batch_dispatch.c batches several guest
-# blocks per chassis dispatch, and cpk_hle.c implements the game's CRI CPK
-# file-reading calls through the CPUState host-call hook.  The template's own
+# blocks per chassis dispatch, and cpk_hle.c (only with COLORS_CPK_HLE)
+# implements the game's CRI CPK file-reading calls through the CPUState
+# host-call hook.  The template's own
 # export is renamed so the override can provide the real
 # staticrecomp_get_module.
 #
@@ -27,6 +28,9 @@ set(COLORS_BATCH_SOURCE "" CACHE FILEPATH
     "Batched-dispatch override source")
 set(COLORS_HLE_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/cpk_hle.c" CACHE FILEPATH
     "Game-specific HLE source (CRI CPK file reading)")
+option(COLORS_CPK_HLE
+    "Replace the game's own archive reader with COLORS_HLE_SOURCE. Off because
+     streamed files then stall: a new game stays on a black screen." OFF)
 set(COLORS_MODULE_TARGET "" CACHE STRING
     "Name of the module target to extend")
 
@@ -65,10 +69,26 @@ set_target_properties("${COLORS_MODULE_TARGET}" PROPERTIES
 set_source_files_properties("${COLORS_BATCH_SOURCE}" "${COLORS_HLE_SOURCE}"
     PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 
-target_sources("${COLORS_MODULE_TARGET}" PRIVATE
-    "${COLORS_BATCH_SOURCE}" "${COLORS_HLE_SOURCE}")
+target_sources("${COLORS_MODULE_TARGET}" PRIVATE "${COLORS_BATCH_SOURCE}")
+if(COLORS_CPK_HLE)
+    target_sources("${COLORS_MODULE_TARGET}" PRIVATE "${COLORS_HLE_SOURCE}")
+    target_compile_definitions("${COLORS_MODULE_TARGET}" PRIVATE COLORS_CPK_HLE)
+endif()
 
 # Rename the template's export across the target; batch_dispatch.c #undefs the
 # macro at its top and defines the real, batching staticrecomp_get_module.
 target_compile_definitions("${COLORS_MODULE_TARGET}" PRIVATE
     staticrecomp_get_module=colors_template_get_module)
+
+# generated.h pulls fast_cpu.h into every translated chunk.
+target_compile_definitions("${COLORS_MODULE_TARGET}" PRIVATE
+    DOLRECOMP_HOST_HEADER="fast_cpu.h")
+target_include_directories("${COLORS_MODULE_TARGET}" PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+
+# fast_cpu.h renames the CPU helpers for generated code. The files that define
+# them must not share a unity batch with anything that includes it.
+file(GLOB COLORS_CPU_SOURCES "${GXRUNTIME_DIR}/src/core/cpu*.c")
+set_source_files_properties(${COLORS_CPU_SOURCES}
+    TARGET_DIRECTORY "${COLORS_MODULE_TARGET}"
+    PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)

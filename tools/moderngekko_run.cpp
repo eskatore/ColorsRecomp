@@ -317,7 +317,8 @@ int RunMain(int argc, char **argv) {
     config.graphics.backend = frontend_config.graphics_backend;
   config.fullscreen = frontend_config.fullscreen;
   config.vsync = frontend_config.vsync;
-  config.graphics.widescreen_hack = frontend_config.widescreen_hack;
+  config.graphics.aspect_ratio = frontend_config.aspect_ratio;
+  config.graphics.anisotropic_filtering = frontend_config.anisotropic_filtering;
   config.show_fps_in_title = frontend_config.show_fps_in_title;
   config.enable_60fps = frontend_config.enable_60fps;
   config.show_stats = frontend_config.show_stats;

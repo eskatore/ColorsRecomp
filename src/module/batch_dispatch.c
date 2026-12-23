@@ -31,10 +31,10 @@
 //     so batching cannot observe it.  The environment-configured
 //     STATICRECOMP_FALLBACK_RANGES list disables batching, and
 //     COLORS_BATCH_DISPATCH=0 restores exact per-block behaviour.
-//   * Dispatch tracing and sampling assume one block per dispatch, so
-//     batching is disabled while either is active.
-//   * Lockstep verification also assumes one block per dispatch, so batching
-//     is disabled while STATICRECOMP_LOCKSTEP is enabled.
+//   * Dispatch tracing, sampling and lockstep verification assume one block per
+//     dispatch. Batching is disabled while they are active, but chunks still
+//     jump to each other directly (fast_cpu.h); define COLORS_SINGLE_BLOCK at
+//     build time for a module those tools can use.
 //   * The chassis lazily verifies a chunk on its first dispatch.  A batch can
 //     run an unseen chunk before the chassis sees it.  Verification never
 //     fails for this title (fallback stays zero over long runs); code
@@ -56,12 +56,15 @@
 // real name for the override below.
 #undef staticrecomp_get_module
 
+#ifdef COLORS_CPK_HLE
 #include "cpk_hle.h"
+#endif
+#include "generated.h"
 
 #include <stdbool.h>
 #include <stdlib.h>
 
-#define COLORS_BATCH_CYCLES_DEFAULT 64
+#define COLORS_BATCH_CYCLES_DEFAULT COLORS_BATCH_CYCLES_LIMIT
 #define COLORS_BATCH_BLOCKS_DEFAULT 64
 #define COLORS_BATCH_CYCLES_MIN 1
 #define COLORS_BATCH_CYCLES_MAX 4096
@@ -100,6 +103,34 @@ typedef struct ColorsSavedHooks
 
 static ColorsSavedHooks g_saved_hooks;
 
+#ifdef COLORS_DIRECT_JUMPS
+// Where chunks jump to directly. Chunks that need the dispatcher's attention on
+// entry are represented by a stub that simply hands control back to it.
+static DOLRECOMP_CHUNK void colors_back_to_dispatcher(CPUState* ctx)
+{
+  (void)ctx;
+}
+
+#define COLORS_CHUNK_ENTRY(address)                                                                \
+  COLORS_EXACT_CHUNK(0x##address##u) ? colors_back_to_dispatcher : func_##address,
+const ColorsChunk g_colors_chunks[] = {DOLRECOMP_FOR_EACH_REGULAR_CHUNK(COLORS_CHUNK_ENTRY)};
+_Static_assert(DOLRECOMP_REGULAR_STRIDE == COLORS_CHUNK_BYTES, "unexpected chunk size");
+_Static_assert(sizeof(g_colors_chunks) / sizeof(g_colors_chunks[0]) == DOLRECOMP_REGULAR_COUNT,
+               "chunk table is incomplete");
+#endif
+
+// Penalties charged by colors_mark_slow during the current batch.
+static s64 g_slow_penalty;
+
+// End the batch at the next branch: chunks check only their cycle budget, so
+// use it up. The dispatcher takes the extra charge off again.
+static void colors_mark_slow(CPUState* cpu)
+{
+  g_batch_slow = 1;
+  cpu->downcount -= COLORS_SLOW_PENALTY;
+  g_slow_penalty += COLORS_SLOW_PENALTY;
+}
+
 // --------------------------------------------------------------------------
 // Fault-capable hook wrappers.  Each one marks the current batch as ending at
 // the next block boundary and forwards to the chassis' hook unchanged.
@@ -107,7 +138,7 @@ static ColorsSavedHooks g_saved_hooks;
 
 static u64 colors_external_read(CPUState* cpu, u32 ea, u8 size)
 {
-  g_batch_slow = 1;
+  colors_mark_slow(cpu);
   return g_saved_hooks.external_read(cpu, ea, size);
 }
 
@@ -123,30 +154,31 @@ static void colors_external_write(CPUState* cpu, u32 ea, u64 value, u8 size)
     g_saved_hooks.external_write(cpu, ea, value, size);
     return;
   }
-  g_batch_slow = 1;
+  colors_mark_slow(cpu);
   g_saved_hooks.external_write(cpu, ea, value, size);
 }
 
 static u32 colors_external_read32(CPUState* cpu, u32 ea, u8 rid)
 {
-  g_batch_slow = 1;
+  colors_mark_slow(cpu);
   return g_saved_hooks.external_read32(cpu, ea, rid);
 }
 
 static void colors_external_write32(CPUState* cpu, u32 ea, u32 value, u8 rid)
 {
-  g_batch_slow = 1;
+  colors_mark_slow(cpu);
   g_saved_hooks.external_write32(cpu, ea, value, rid);
 }
 
 static void colors_instruction_fallback(CPUState* cpu, u32 raw, u32 cia)
 {
-  g_batch_slow = 1;
+  colors_mark_slow(cpu);
   g_saved_hooks.instruction_fallback(cpu, raw, cia);
 }
 
 static bool colors_host_call(CPUState* cpu, u32 address)
 {
+#ifdef COLORS_CPK_HLE
   if (colors_cpk_hle_handle(cpu, address))
   {
     // The handler owns the resulting pc (normally the caller's LR, or a
@@ -154,6 +186,7 @@ static bool colors_host_call(CPUState* cpu, u32 address)
     g_batch_slow = 1;
     return true;
   }
+#endif
   if (g_saved_hooks.host_call && g_saved_hooks.host_call(cpu, address))
   {
     g_batch_slow = 1;
@@ -223,6 +256,7 @@ static int colors_batched_dispatch(CPUState* ctx, u32 address)
   int ran = 0;
 
   g_batch_slow = 0;
+  g_slow_penalty = 0;
   colors_hooks_install(ctx);
 
   while (blocks < g_batch_blocks)
@@ -251,6 +285,7 @@ static int colors_batched_dispatch(CPUState* ctx, u32 address)
     pc = ctx->pc;
   }
 
+  ctx->downcount += g_slow_penalty;
   colors_hooks_restore(ctx);
   return ran;
 }

@@ -241,8 +241,20 @@ ConfigResult LoadConfig(const fs::path &user_directory,
       if (!ParseBoolean(value, &config.vsync))
         return {.error = "vsync must be true or false"};
     } else if (key == "widescreen_hack") {
-      if (!ParseBoolean(value, &config.widescreen_hack))
+      bool legacy_widescreen_hack = false;
+      if (!ParseBoolean(value, &legacy_widescreen_hack))
         return {.error = "widescreen_hack must be true or false"};
+      // Older config files only had this switch.
+      config.aspect_ratio = legacy_widescreen_hack ? "Fill" : "16:9";
+    } else if (key == "aspect_ratio") {
+      if (raw_value != "Fill" && raw_value != "16:9" && raw_value != "4:3")
+        return {.error = "aspect_ratio must be Fill, 16:9 or 4:3"};
+      config.aspect_ratio = raw_value;
+    } else if (key == "anisotropic_filtering") {
+      if (value != "1" && value != "2" && value != "4" && value != "8" &&
+          value != "16")
+        return {.error = "anisotropic_filtering must be 1, 2, 4, 8 or 16"};
+      config.anisotropic_filtering = std::stoi(std::string(value));
     } else if (key == "60fps" || key == "enable_60fps") {
       if (!ParseBoolean(value, &config.enable_60fps))
         return {.error = "60fps must be true or false"};
@@ -369,7 +381,8 @@ bool SaveConfig(const fs::path &user_directory, const ConfigResult &config,
        << "resolution_scale=" << FormatFloat(config.resolution_scale, 2) << '\n'
        << "fullscreen=" << (config.fullscreen ? "true" : "false") << '\n'
        << "vsync=" << (config.vsync ? "true" : "false") << '\n'
-       << "widescreen_hack=" << (config.widescreen_hack ? "true" : "false") << '\n'
+       << "aspect_ratio=" << config.aspect_ratio << '\n'
+       << "anisotropic_filtering=" << config.anisotropic_filtering << '\n'
        << "60fps=" << (config.enable_60fps ? "true" : "false") << '\n'
        << "anti_aliasing=" << anti_aliasing << '\n'
        << "graphics_mods=" << (config.graphics_mods ? "true" : "false") << '\n'

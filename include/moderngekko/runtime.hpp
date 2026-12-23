@@ -33,7 +33,9 @@ struct GraphicsSettings
   std::string backend;
   std::optional<float> internal_resolution_scale;
   std::string anti_aliasing = "None";
-  bool widescreen_hack = false;
+  // Fill (wider view, no distortion), 16:9 or 4:3.
+  std::string aspect_ratio = "Fill";
+  int anisotropic_filtering = 4;
   bool graphics_mods = true;
   bool custom_textures = true;
 };
@@ -138,6 +140,9 @@ public:
   void RequestStop();
   std::optional<RuntimeError> Pause();
   std::optional<RuntimeError> Resume();
+  // Changes the picture settings of a running game. Safe from any thread. The
+  // backend cannot change after Create and is ignored.
+  void UpdateGraphics(const GraphicsSettings& graphics, bool show_stats);
 
   const RuntimeConfig& GetConfig() const;
   const GameMetadata& GetGameMetadata() const;

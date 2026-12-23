@@ -178,8 +178,8 @@ if(NOT COLORS_RUNTIME_ONLY)
         -DBUILD_TESTING=OFF
         # Long-term project identity; keeps the user directory and window title
         # recognisable while the underlying runtime is ModernGekko.
-        -DMODERNGEKKO_FRONTEND_NAME="Sonic Colors Recompiled"
-        -DMODERNGEKKO_DEFAULT_WINDOW_TITLE="Sonic Colors Recompiled"
+        "-DMODERNGEKKO_FRONTEND_NAME=Sonic Colors Recompiled"
+        "-DMODERNGEKKO_DEFAULT_WINDOW_TITLE=Sonic Colors Recompiled"
         -DMODERNGEKKO_RUNNER_OUTPUT_NAME=ColorsRecomp
         -DMODERNGEKKO_USER_DIRECTORY_NAME=ColorsRecomp
         -DMODERNGEKKO_REQUIRED_DISC_ID=${COLORS_GAME_ID}
@@ -191,6 +191,12 @@ if(NOT COLORS_RUNTIME_ONLY)
     if(CMAKE_CXX_COMPILER)
         list(APPEND COLORS_RUNTIME_CMAKE_ARGS
             -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER})
+    endif()
+
+    # Both children must target the same macOS version as the wrapper.
+    if(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET)
+        list(APPEND COLORS_RUNTIME_CMAKE_ARGS
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET})
     endif()
 
     # ModernGekko's Wayland frontend needs the wayland-protocols XML files.
@@ -213,8 +219,14 @@ if(NOT COLORS_RUNTIME_ONLY)
     # is set.  It is read by the generator at configure time, so it must be in
     # the environment of the configure command (and of the build command for
     # regeneration).
-    set(COLORS_INNER_ENV "${CMAKE_COMMAND}" -E env
-        CMAKE_NINJA_FORCE_RESPONSE_FILE=1)
+    # Apple's ar has no @file support, and macOS' argument limit (1 MiB) fits
+    # these command lines, so response files must stay off there.
+    if(APPLE)
+        set(COLORS_INNER_ENV "${CMAKE_COMMAND}" -E env)
+    else()
+        set(COLORS_INNER_ENV "${CMAKE_COMMAND}" -E env
+            CMAKE_NINJA_FORCE_RESPONSE_FILE=1)
+    endif()
 
     ExternalProject_Add(colors_moderngekko
         SOURCE_DIR "${CMAKE_SOURCE_DIR}"
@@ -298,6 +310,11 @@ if(NOT COLORS_RUNTIME_ONLY)
     if(CMAKE_C_COMPILER)
         list(APPEND COLORS_MODULE_CONFIGURE_ARGS
             -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER})
+    endif()
+    # Both children must target the same macOS version as the wrapper.
+    if(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET)
+        list(APPEND COLORS_MODULE_CONFIGURE_ARGS
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET})
     endif()
     if(COLORS_MODULE_EXTRA_C_FLAGS)
         list(APPEND COLORS_MODULE_CONFIGURE_ARGS
@@ -471,10 +488,19 @@ if(MODERNGEKKO_ENABLE_DOLPHIN_RUNTIME)
     set(ENCODE_FRAMEDUMPS OFF CACHE BOOL "" FORCE)
     set(ENABLE_LLVM OFF CACHE BOOL "" FORCE)
     # Cubeb is Dolphin's only audio backend on macOS
-    if(APPLE OR WIN32)
+    if((APPLE AND NOT IOS) OR WIN32)
         set(ENABLE_CUBEB ON CACHE BOOL "" FORCE)
     else()
         set(ENABLE_CUBEB OFF CACHE BOOL "" FORCE)
+    endif()
+    if(APPLE)
+        # An app must not depend on Homebrew, and for iOS its libraries would not
+        # even link.
+        set(USE_SYSTEM_LIBS OFF CACHE STRING "" FORCE)
+        if(NOT IOS)
+            # macOS ships curl itself, and the bundled one does not build here.
+            set(USE_SYSTEM_CURL ON CACHE STRING "" FORCE)
+        endif()
     endif()
     set(ENABLE_HWDB OFF CACHE BOOL "" FORCE)
     set(ENABLE_EVDEV OFF CACHE BOOL "" FORCE)
@@ -656,7 +682,12 @@ if(MODERNGEKKO_ENABLE_DOLPHIN_RUNTIME)
             vendor/dolphin/Source/Core/DolphinNoGUI/PlatformWin32.cpp)
         target_link_libraries(moderngekko PRIVATE dwmapi)
     endif()
-    if(APPLE)
+    if(IOS)
+        # UIKit owns the window; the app in ios/ hands its Metal layer over.
+        target_sources(moderngekko PRIVATE src/runtime/ios_host.cpp)
+        target_compile_definitions(moderngekko PRIVATE MODERNGEKKO_IOS=1)
+    endif()
+    if(APPLE AND NOT IOS)
         # Dolphin's windowed backend for macOS
         target_sources(moderngekko PRIVATE
             vendor/dolphin/Source/Core/DolphinNoGUI/PlatformMacos.mm)
@@ -728,6 +759,23 @@ if(MODERNGEKKO_ENABLE_DOLPHIN_RUNTIME)
         set(_moderngekko_sdl_target SDL3::SDL3)
     else()
         message(FATAL_ERROR "No usable SDL3 target is available for the frontend")
+    endif()
+    if(IOS)
+        # tools/build_ios.sh turns this into a signed app bundle.
+        add_executable(SonicColorsIOS
+            ios/main.mm
+            tools/frontend_config.cpp)
+        set_source_files_properties(ios/main.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        set_target_properties(SonicColorsIOS PROPERTIES
+            OUTPUT_NAME SonicColors
+            MACOSX_BUNDLE FALSE)
+        target_include_directories(SonicColorsIOS PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime")
+        target_link_libraries(SonicColorsIOS PRIVATE
+            ModernGekko::Runtime core uicommon ${_moderngekko_sdl_target}
+            "-framework UIKit" "-framework GameController" "-framework AVFoundation"
+            "-framework QuartzCore" "-framework CoreGraphics")
     endif()
     add_executable(ColorsRecomp
         tools/moderngekko_run.cpp
