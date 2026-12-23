@@ -1269,6 +1269,14 @@ if(BUILD_TESTING)
     add_test(NAME moderngekko.cpu_primitives
              COMMAND moderngekko_cpu_primitives_test)
 
+    if(TARGET common)
+        add_executable(moderngekko_fpu_mode_test tests/fpu_mode_test.cpp)
+        target_link_libraries(moderngekko_fpu_mode_test PRIVATE common)
+        target_include_directories(moderngekko_fpu_mode_test
+            PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/dolphin/Source/Core")
+        add_test(NAME moderngekko.fpu_mode COMMAND moderngekko_fpu_mode_test)
+    endif()
+
     if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # Header-only, and built wherever the rule it covers has an
         # implementation. On other platforms the test is a no-op main, so there

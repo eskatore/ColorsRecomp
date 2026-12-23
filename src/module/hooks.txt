@@ -11,3 +11,4 @@
 8004E270 vertical speed is read
 8015ED24 unlocked stages were read
 8027E744 options menu asks whether Super Sonic is available
+8005DEDC a camera gets its perspective

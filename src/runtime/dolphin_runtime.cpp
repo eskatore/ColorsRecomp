@@ -985,12 +985,16 @@ void ApplyPictureTuning(const Tuning &tuning) {
   Config::SetBase(Config::GFX_HACK_SKIP_EFB_COPY_TO_RAM, !tuning.exact_effects);
 }
 
+// Set while the game shows the logo it starts with, see logo_hook.
+std::atomic<bool> s_shows_first_logo{false};
+
 // Clock, speed and cheats would let the players of a network game drift apart.
 void ApplyGameTuning(const Tuning &tuning, bool netplay) {
   const int cpu_clock = netplay ? 100 : tuning.cpu_clock;
   Config::SetBase(Config::MAIN_OVERCLOCK_ENABLE, cpu_clock != 100);
   Config::SetBase(Config::MAIN_OVERCLOCK, cpu_clock / 100.0f);
-  const int speed = netplay ? 100 : tuning.game_speed;
+  // 0 is as fast as possible.
+  const int speed = netplay ? 100 : s_shows_first_logo ? 0 : tuning.game_speed;
   Config::SetBase(Config::MAIN_EMULATION_SPEED, speed / 100.0f);
   FramePacing::SetLockToDisplay(tuning.display_sync && speed == 100 && !netplay);
 }
@@ -1034,6 +1038,7 @@ struct Runtime::Impl {
   Common::EventHook present_hook;
   Common::EventHook cheat_hook;
   Common::EventHook picture_hook;
+  Common::EventHook logo_hook;
   bool network_game = false;
   bool automation_registered = false;
   std::jthread automation_thread;
@@ -1312,6 +1317,9 @@ Runtime::~Runtime() {
   // Drop the per-field cheat write before the CPU thread/core goes away.
   m_impl->cheat_hook = {};
   m_impl->picture_hook = {};
+  m_impl->logo_hook = {};
+  s_shows_first_logo = false;
+  VideoCommon::s_game_2d_width = 0;
   StopAutomation();
   if (m_impl->booted) {
     Core::Stop(Core::System::GetInstance());
@@ -1407,14 +1415,46 @@ RuntimeRunResult Runtime::Run() {
     });
     std::fprintf(stderr, "[cheat] 60 fps Action Replay code enabled (SNCE8P)\n");
   }
+  // The game shows a still logo until it has loaded, which takes 20 seconds at the
+  // pace of the console, however fast the files arrive. There is nothing to hear or
+  // to press meanwhile, so let it get there sooner. It is over when the archive with
+  // the shared menu graphics has a name.
+  if (m_impl->metadata.disc_id == "SNCE8P" && !m_impl->network_game) {
+    Core::System *system = &Core::System::GetInstance();
+    m_impl->logo_hook = GetVideoEvents().vi_end_field_event.Register(
+        [this, system, fields = 0, over = false]() mutable {
+          constexpr u32 MENU_ARCHIVE_NAME = 0x807D8778;
+          // In case the game never gets any further.
+          constexpr int LONGEST = 60 * 40;
+          if (over)
+            return;
+          Core::CPUThreadGuard guard(*system);
+          if (!PowerPC::MMU::HostIsRAMAddress(guard, MENU_ARCHIVE_NAME))
+            return;
+          over = PowerPC::MMU::HostRead<u32>(guard, MENU_ARCHIVE_NAME) != 0 ||
+                 ++fields > LONGEST;
+          if (s_shows_first_logo.exchange(!over) == !over)
+            return;
+          Core::QueueHostJob([this](Core::System &) {
+            Tuning tuning;
+            {
+              const auto lock = ControllerEmu::EmulatedController::GetStateLock();
+              tuning = m_impl->gamepad_state.tuning;
+            }
+            ApplyGameTuning(tuning, false);
+          });
+        });
+  }
   // The game keeps the shape of its picture in one place. Its cameras and what it
   // leaves out because it is not in view go by it, so without this things would be
   // missing at the sides of a wide picture. Players of a network game may have
   // different screens but need the same game.
   if (m_impl->metadata.disc_id == "SNCE8P" && !m_impl->network_game) {
     Core::System *system = &Core::System::GetInstance();
-    m_impl->picture_hook = GetVideoEvents().vi_end_field_event.Register([system] {
+    m_impl->picture_hook = GetVideoEvents().vi_end_field_event.Register([this, system] {
       constexpr u32 PICTURE_SHAPE = 0x80814BB0;
+      constexpr u32 LAYER_SIZE = 0x807AB920;
+      constexpr float LAYER_HEIGHT = 480.0f;
       const float wanted = VideoCommon::s_camera_aspect_ratio;
       if (wanted <= 0)
         return;
@@ -1424,8 +1464,22 @@ RuntimeRunResult Runtime::Run() {
       const u32 current = PowerPC::MMU::HostRead<u32>(guard, PICTURE_SHAPE);
       const float shape = std::bit_cast<float>(current);
       // Anything else means that the game has not set it up yet.
-      if (shape > 1 && shape < 10 && current != std::bit_cast<u32>(wanted))
+      if (!(shape > 1 && shape < 10))
+        return;
+      if (current != std::bit_cast<u32>(wanted))
         PowerPC::MMU::HostWrite<u32>(guard, std::bit_cast<u32>(wanted), PICTURE_SHAPE);
+      // One camera needs more than the shape, see cheats.c.
+      if (m_impl->cheats)
+        m_impl->cheats->fetch_or(COLORS_WIDE_PICTURE);
+      // The menus and the display in the stages are made for 16:9. In a wider
+      // picture the game keeps their proportions and moves some parts outwards,
+      // going by the size of this layer, which it only works out while starting.
+      if (PowerPC::MMU::HostRead<u32>(guard, LAYER_SIZE + 4) != std::bit_cast<u32>(LAYER_HEIGHT))
+        return;
+      const u32 width = std::bit_cast<u32>(LAYER_HEIGHT * wanted);
+      if (PowerPC::MMU::HostRead<u32>(guard, LAYER_SIZE) != width)
+        PowerPC::MMU::HostWrite<u32>(guard, width, LAYER_SIZE);
+      VideoCommon::s_game_2d_width = std::min(1.0f, 16.0f / 9.0f / wanted);
     });
   }
   // The emu thread calls Pad::LoadConfig() while booting, which replaces every
@@ -1476,6 +1530,8 @@ RuntimeRunResult Runtime::Run() {
   m_impl->platform->MainLoop();
   m_impl->cheat_hook = {};
   m_impl->picture_hook = {};
+  m_impl->logo_hook = {};
+  VideoCommon::s_game_2d_width = 0;
   title_thread.request_stop();
   if (title_thread.joinable())
     title_thread.join();
@@ -1525,7 +1581,8 @@ void Runtime::UpdateTuning(const Tuning &tuning) {
     ApplyPictureTuning(tuning);
     ApplyGameTuning(tuning, netplay);
     if (m_impl->cheats)
-      m_impl->cheats->store(netplay ? 0 : CheatBits(tuning));
+      m_impl->cheats->store((m_impl->cheats->load() & COLORS_WIDE_PICTURE) |
+                            (netplay ? 0 : CheatBits(tuning)));
     Config::SetBase(Config::MAIN_AUDIO_VOLUME,
                     m_impl->config.audio.mute ? 0 : tuning.volume);
     AudioCommon::UpdateSoundStream(system);

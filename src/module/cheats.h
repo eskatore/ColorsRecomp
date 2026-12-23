@@ -14,6 +14,8 @@ enum {
     COLORS_CHEAT_MOON_JUMP = 1 << 5,
     COLORS_CHEAT_UNLOCK_STAGES = 1 << 6,
     COLORS_CHEAT_SUPER_SONIC = 1 << 7,
+    // Not a cheat: the picture is wider than 16:9, and the game knows.
+    COLORS_WIDE_PICTURE = 1 << 8,
 };
 
 #endif
