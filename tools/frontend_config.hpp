@@ -1,5 +1,7 @@
 #pragma once
 
+#include "moderngekko/tuning.hpp"
+
 #include <cstdint>
 #include <filesystem>
 #include <span>
@@ -35,6 +37,9 @@ struct ConfigResult {
   std::string anti_aliasing = "None";
   bool graphics_mods = true;
   bool custom_textures = true;
+
+  // Everything else, described by settings_table.cpp.
+  Tuning tuning;
 
   // Input
   std::string controller;

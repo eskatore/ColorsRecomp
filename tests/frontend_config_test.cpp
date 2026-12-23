@@ -210,7 +210,7 @@ int main() {
   }
 #ifdef MODERNGEKKO_GAMECUBE_CONTROLLERS
   if (!generated.contains("Buttons/A = `Button A`\n") ||
-      !generated.contains("Buttons/Z = `Shoulder R`\n") ||
+      !generated.contains("Buttons/Z = `Button Y`\n") ||
       !generated.contains("Main Stick/Up = `Left Y+`\n") ||
       !generated.contains("C-Stick/Up = `Right Y+`\n") ||
       !generated.contains("Triggers/L-Analog = `Trigger L`\n") ||

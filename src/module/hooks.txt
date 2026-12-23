@@ -1,0 +1,13 @@
+# Places in main.dol (SNCE8P) where cheats.c steps in. Pass this file to
+# dolrecomp with --hooks. Each address is reached before its own instruction.
+80055E5C boost gauge is read
+80055DA4 boost gauge is read, Sonic Simulator
+80055E90 ring count is read
+80055DC8 ring count is read, Sonic Simulator
+8004E24C damage check
+8001BE64 a life was taken off, result not stored yet
+8024CBB4 a life was taken off, result not stored yet
+8001CEA4 stage time was advanced, result not stored yet
+8004E270 vertical speed is read
+8015ED24 unlocked stages were read
+8027E744 options menu asks whether Super Sonic is available

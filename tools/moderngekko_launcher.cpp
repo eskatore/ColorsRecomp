@@ -1,6 +1,7 @@
 #include "frontend_config.hpp"
 #include "dol_patch.hpp"
 #include "launcher_savestates.hpp"
+#include "launcher_settings.hpp"
 #include "moderngekko/game.hpp"
 #include "netplay_session.hpp"
 
@@ -17,6 +18,7 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -28,6 +30,11 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+
+#if defined(__APPLE__)
+#include <dispatch/dispatch.h>
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -56,6 +63,16 @@ constexpr std::string_view GENERATED_PROFILE_LABEL = "GameCube profile";
 constexpr std::string_view CONTROLLER_PROFILE_NAME = "WiimoteNew.ini";
 constexpr std::string_view GENERATED_PROFILE_LABEL = "sideways profile";
 #endif
+
+// Requests from other threads. PushWakeUp() gets the window to look at them.
+std::atomic<bool> g_show_settings{false};
+
+void PushWakeUp()
+{
+  SDL_Event event{};
+  event.type = SDL_EVENT_USER;
+  SDL_PushEvent(&event);
+}
 
 struct ExtractionState
 {
@@ -574,6 +591,30 @@ int main(int argc, char** argv)
   if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD))
     return 1;
 
+#if defined(__APPLE__)
+  // The game's menu sends this signal when the player opens the settings.
+  std::signal(SIGUSR1, SIG_IGN);
+  const dispatch_source_t settings_signal =
+      dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGUSR1, 0,
+                             dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
+  dispatch_source_set_event_handler(settings_signal, ^{
+    g_show_settings = true;
+    PushWakeUp();
+  });
+  dispatch_resume(settings_signal);
+  SDL_setenv_unsafe("MODERNGEKKO_LAUNCHER_PID", std::to_string(getpid()).c_str(), 1);
+#endif
+
+  bool german = false;
+  if (SDL_Locale** const locales = SDL_GetPreferredLocales(nullptr))
+  {
+    german = locales[0] && std::string_view(locales[0]->language) == "de";
+    SDL_free(locales);
+  }
+  const auto T = [german](const char* english, const char* text) {
+    return german ? text : english;
+  };
+
   const float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
   SDL_Window* window = SDL_CreateWindow(MODERNGEKKO_FRONTEND_NAME, static_cast<int>(820 * scale),
                                         static_cast<int>(700 * scale),
@@ -604,6 +645,13 @@ int main(int argc, char** argv)
   ImGui::StyleColorsDark();
   ImGui::GetStyle().ScaleAllSizes(scale);
   ImGui::GetStyle().FontScaleDpi = scale;
+  ImGui::GetStyle().FrameRounding = 6 * scale;
+#if defined(__APPLE__)
+  constexpr const char* system_font = "/System/Library/Fonts/SFNS.ttf";
+  std::error_code font_error;
+  if (fs::exists(system_font, font_error))
+    io.Fonts->AddFontFromFileTTF(system_font, 16);
+#endif
   ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
   ImGui_ImplSDLRenderer3_Init(renderer);
 
@@ -619,17 +667,6 @@ int main(int argc, char** argv)
           moderngekko::GameInspectResult{{}, current_dol_error};
   if (current_metadata && !RequiredGameError(*current_metadata.metadata).empty())
     current_metadata = {{}, RequiredGameError(*current_metadata.metadata)};
-  const auto& graphics_backends =
-      moderngekko::frontend::SupportedGraphicsBackends();
-  bool show_fps_in_title = config.show_fps_in_title;
-  bool fullscreen = config.fullscreen;
-  constexpr std::array<const char*, 7> anti_aliasing_options = {
-      "None", "MSAAx2", "MSAAx4", "MSAAx8", "SSAAx2", "SSAAx4", "SSAAx8"};
-  int anti_aliasing_index = 0;
-  for (std::size_t i = 0; i < anti_aliasing_options.size(); ++i) {
-    if (config.anti_aliasing == anti_aliasing_options[i])
-      anti_aliasing_index = static_cast<int>(i);
-  }
   std::array<char, 31> netplay_nickname{};
   std::array<char, 256> netplay_address{};
   std::snprintf(netplay_nickname.data(), netplay_nickname.size(), "%s",
@@ -639,13 +676,6 @@ int main(int argc, char** argv)
   int netplay_port = config.netplay_port;
   bool automatic_buffer = config.netplay_buffer == "auto";
   int manual_buffer = automatic_buffer ? 5 : std::stoi(config.netplay_buffer);
-  int graphics_backend_index = 0;
-  for (std::size_t i = 0; i < graphics_backends.size(); ++i)
-  {
-    if (config.graphics_backend == graphics_backends[i].value)
-      graphics_backend_index = static_cast<int>(i);
-  }
-
   // StateSaves is Dolphin's own state directory, so states written in-game land
   // here without any extra configuration and show up on the next launch.
   //
@@ -661,13 +691,19 @@ int main(int argc, char** argv)
 
   DialogState dialog;
   std::vector<ControllerOption> controllers = EnumerateControllers();
-  bool controller_profile_exists = moderngekko::frontend::ControllerConfigExists(user_directory);
   std::vector<std::string> configured_controllers =
       moderngekko::frontend::ReadConfiguredControllers(user_directory);
   std::string selected_controller =
       configured_controllers.empty() ? config.controller : configured_controllers.front();
   int controller_index = FindController(controllers, selected_controller);
-  std::string controller_status;
+  const auto save_config = [&]
+  {
+    std::string error;
+    const bool saved = moderngekko::frontend::SaveConfig(user_directory, config, &error);
+    std::lock_guard lock(dialog.mutex);
+    dialog.error = std::move(error);
+    return saved;
+  };
   const auto select_controller = [&](int index)
   {
     std::string message;
@@ -678,28 +714,17 @@ int main(int argc, char** argv)
       dialog.error = std::move(message);
       return false;
     }
-    std::string error;
-    if (!moderngekko::frontend::SaveConfig(user_directory, config.resolution_scale,
-                                           show_fps_in_title, controllers[index].device, &error))
-    {
-      std::lock_guard lock(dialog.mutex);
-      dialog.error = std::move(error);
-      return false;
-    }
+    controller_index = index;
     selected_controller = controllers[index].device;
     configured_controllers = {selected_controller};
     config.controller = selected_controller;
     config.controllers = configured_controllers;
-    config.show_fps_in_title = show_fps_in_title;
-    controller_profile_exists = true;
-    controller_status = std::move(message);
-    return true;
+    return save_config();
   };
   const auto ensure_controller = [&]
   {
     if (moderngekko::frontend::ControllerConfigExists(user_directory))
     {
-      controller_profile_exists = true;
       configured_controllers = moderngekko::frontend::ReadConfiguredControllers(user_directory);
       if (configured_controllers.empty())
       {
@@ -710,7 +735,6 @@ int main(int argc, char** argv)
       }
       selected_controller = configured_controllers.front();
       controller_index = FindController(controllers, selected_controller);
-      controller_status = "Using existing " + std::string(CONTROLLER_PROFILE_NAME);
       return true;
     }
     if (controller_index < 0)
@@ -725,21 +749,10 @@ int main(int argc, char** argv)
   {
     controllers = EnumerateControllers();
     controller_index = FindController(controllers, selected_controller);
-    if (!controller_profile_exists)
+    if (controller_index < 0 && !controllers.empty())
     {
-      if (controller_index < 0 && !controllers.empty())
-      {
-        controller_index = 0;
-        selected_controller = controllers.front().device;
-      }
-      if (controller_index >= 0)
-        select_controller(controller_index);
-      else
-        controller_status = "No SDL gamepad detected";
-    }
-    else
-    {
-      controller_status = "Using existing " + std::string(CONTROLLER_PROFILE_NAME);
+      controller_index = 0;
+      selected_controller = controllers.front().device;
     }
   };
   refresh_controllers();
@@ -752,517 +765,307 @@ int main(int argc, char** argv)
     Host,
     Join,
   };
-  bool done = false;
   LaunchMode launch_mode = LaunchMode::None;
-  while (!done)
+  moderngekko::frontend::SettingsView settings(german);
+  // Runs the window: before the game to choose what to start, and with GAME for
+  // as long as that runs, to change its settings. Returns the game's exit code,
+  // or nothing if it could not be watched.
+  const auto run_window = [&](SDL_Process* game) -> std::optional<int>
   {
-    bool controllers_changed = false;
-    SDL_Event event;
-    while (SDL_PollEvent(&event))
+    std::atomic<bool> game_over{false};
+    std::optional<int> exit_code;
+    std::jthread watcher;
+    if (game)
     {
-      ImGui_ImplSDL3_ProcessEvent(&event);
-      if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
-        done = true;
-      if (event.type == SDL_EVENT_JOYSTICK_ADDED || event.type == SDL_EVENT_JOYSTICK_REMOVED ||
-          event.type == SDL_EVENT_GAMEPAD_REMAPPED)
-      {
-        controllers_changed = true;
-      }
+      watcher = std::jthread([&] {
+        if (int code = 1; SDL_WaitProcess(game, true, &code))
+          exit_code = code;
+        game_over = true;
+        PushWakeUp();
+      });
     }
-    if (controllers_changed)
-      refresh_controllers();
-
+    bool done = false;
+    bool visible = !game;
+    int idle_frames = 0;
+    while (!done)
     {
-      std::lock_guard lock(dialog.mutex);
-      if (dialog.selected)
+      // Redraw only for a reason: this window must not take power from the game.
+      if (!visible || idle_frames > 3)
+        SDL_WaitEventTimeout(nullptr, extraction.running ? 100 : -1);
+      if (game_over)
+        return exit_code;
+      if (g_show_settings.exchange(false))
       {
-        selected_image = std::move(dialog.selected);
-        dialog.selected.reset();
+        visible = true;
+        idle_frames = 0;
+        SDL_ShowWindow(window);
+        SDL_RaiseWindow(window);
       }
-    }
-    {
-      std::lock_guard lock(extraction.mutex);
-      if (extraction.finished_game)
+      ++idle_frames;
+      bool controllers_changed = false;
+      SDL_Event event;
+      while (SDL_PollEvent(&event))
       {
-        current_game = *extraction.finished_game;
-        current_metadata = moderngekko::InspectGame(current_game);
-        if (current_metadata && !RequiredGameError(*current_metadata.metadata).empty())
-          current_metadata = {{}, RequiredGameError(*current_metadata.metadata)};
-        extraction.finished_game.reset();
-        if (ensure_controller())
+        idle_frames = 0;
+        ImGui_ImplSDL3_ProcessEvent(&event);
+        if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
         {
+          // Closing the settings leaves the game running.
+          if (game)
+          {
+            visible = false;
+            SDL_HideWindow(window);
+          }
+          else
+          {
+            done = true;
+          }
+        }
+        if (event.type == SDL_EVENT_JOYSTICK_ADDED || event.type == SDL_EVENT_JOYSTICK_REMOVED ||
+            event.type == SDL_EVENT_GAMEPAD_REMAPPED)
+        {
+          controllers_changed = true;
+        }
+      }
+      if (controllers_changed)
+        refresh_controllers();
+      // Drawing to a covered window would block for up to a second.
+      if (!visible || (SDL_GetWindowFlags(window) & SDL_WINDOW_OCCLUDED))
+        continue;
+
+      {
+        std::lock_guard lock(dialog.mutex);
+        if (dialog.selected)
+        {
+          selected_image = std::move(dialog.selected);
+          dialog.selected.reset();
+        }
+      }
+      {
+        std::lock_guard lock(extraction.mutex);
+        if (extraction.finished_game)
+        {
+          current_game = *extraction.finished_game;
+          current_metadata = moderngekko::InspectGame(current_game);
+          if (current_metadata && !RequiredGameError(*current_metadata.metadata).empty())
+            current_metadata = {{}, RequiredGameError(*current_metadata.metadata)};
+          extraction.finished_game.reset();
           launch_mode = LaunchMode::Solo;
           done = true;
         }
       }
-    }
 
-    ImGui_ImplSDLRenderer3_NewFrame();
-    ImGui_ImplSDL3_NewFrame();
-    ImGui::NewFrame();
-    const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(viewport->WorkPos);
-    ImGui::SetNextWindowSize(viewport->WorkSize);
-    ImGui::Begin(MODERNGEKKO_FRONTEND_NAME " Launcher", nullptr,
-                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                     ImGuiWindowFlags_NoSavedSettings);
-    ImGui::TextUnformatted(MODERNGEKKO_FRONTEND_NAME);
-    ImGui::Separator();
-
-    if (current_metadata)
-    {
-      ImGui::Text("Ready: %s [%s]", current_metadata.metadata->game_name.c_str(),
-                  current_metadata.metadata->disc_id.c_str());
-      if (!launcher_savestates.empty())
+      ImGui_ImplSDLRenderer3_NewFrame();
+      ImGui_ImplSDL3_NewFrame();
+      ImGui::NewFrame();
+      const ImGuiViewport* viewport = ImGui::GetMainViewport();
+      ImGui::SetNextWindowPos(viewport->WorkPos);
+      ImGui::SetNextWindowSize(viewport->WorkSize);
+      ImGui::Begin(MODERNGEKKO_FRONTEND_NAME " Launcher", nullptr,
+                   ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                       ImGuiWindowFlags_NoSavedSettings);
+      const ImVec2 large_button(180 * scale, 42 * scale);
+      if (ImGui::BeginTabBar("tabs"))
       {
-        ImGui::TextUnformatted("Start from savestate");
-        const std::string savestate_preview =
-            selected_savestate >= 0 ?
-                moderngekko::frontend::LauncherSavestateLabel(
-                    launcher_savestates[static_cast<std::size_t>(selected_savestate)],
-                    selected_savestate == 0) :
-                "Normal boot";
-        if (ImGui::BeginCombo("##launch_savestate", savestate_preview.c_str()))
+        if (!game && ImGui::BeginTabItem(T("Play", "Spielen")))
         {
-          const bool normal_boot_selected = selected_savestate < 0;
-          if (ImGui::Selectable("Normal boot", normal_boot_selected))
-            selected_savestate = -1;
-          if (normal_boot_selected)
-            ImGui::SetItemDefaultFocus();
-
-          for (std::size_t i = 0; i < launcher_savestates.size(); ++i)
+          ImGui::Spacing();
+          if (current_metadata)
           {
-            const std::string label =
-                moderngekko::frontend::LauncherSavestateLabel(launcher_savestates[i], i == 0);
-            const bool selected = selected_savestate == static_cast<int>(i);
-            if (ImGui::Selectable(label.c_str(), selected))
-              selected_savestate = static_cast<int>(i);
-            if (selected)
-              ImGui::SetItemDefaultFocus();
-          }
-          ImGui::EndCombo();
-        }
-        // Netplay starts every player from the same boot, so a state chosen by
-        // one side would desync the session immediately.
-        ImGui::TextDisabled("Solo play only.");
-        ImGui::Spacing();
-      }
-      if (ImGui::Button("Play", ImVec2(180 * scale, 42 * scale)))
-      {
-        if (ensure_controller())
-        {
-          launch_mode = LaunchMode::Solo;
-          done = true;
-        }
-      }
-      ImGui::SameLine();
-      if (ImGui::Button("Host Netplay", ImVec2(180 * scale, 42 * scale)))
-      {
-        if (ensure_controller())
-        {
-          config.netplay_nickname = netplay_nickname.data();
-          config.netplay_address = netplay_address.data();
-          config.netplay_port = static_cast<std::uint16_t>(netplay_port);
-          config.netplay_buffer = automatic_buffer ? "auto" : std::to_string(manual_buffer);
-          config.controllers = configured_controllers.empty()
-                                   ? std::vector<std::string>{selected_controller}
-                                   : configured_controllers;
-          config.controller = config.controllers.front();
-          config.show_fps_in_title = show_fps_in_title;
-          std::string error;
-          if (moderngekko::frontend::SaveConfig(user_directory, config, &error))
-          {
-            launch_mode = LaunchMode::Host;
-            done = true;
+            ImGui::Text("%s [%s]", current_metadata.metadata->game_name.c_str(),
+                        current_metadata.metadata->disc_id.c_str());
+            ImGui::Spacing();
+            if (ImGui::Button(T("Play", "Spielen"), large_button))
+            {
+              launch_mode = LaunchMode::Solo;
+              done = true;
+            }
+            if (!launcher_savestates.empty())
+            {
+              ImGui::Spacing();
+              ImGui::TextUnformatted(T("Start from savestate", "Ab Spielstand starten"));
+              const std::string savestate_preview =
+                  selected_savestate >= 0 ?
+                      moderngekko::frontend::LauncherSavestateLabel(
+                          launcher_savestates[static_cast<std::size_t>(selected_savestate)],
+                          selected_savestate == 0) :
+                      T("Normal boot", "Normaler Start");
+              if (ImGui::BeginCombo("##savestate", savestate_preview.c_str()))
+              {
+                if (ImGui::Selectable(T("Normal boot", "Normaler Start"), selected_savestate < 0))
+                  selected_savestate = -1;
+                for (std::size_t i = 0; i < launcher_savestates.size(); ++i)
+                {
+                  const bool selected = selected_savestate == static_cast<int>(i);
+                  const std::string label =
+                      moderngekko::frontend::LauncherSavestateLabel(launcher_savestates[i], i == 0);
+                  if (ImGui::Selectable(label.c_str(), selected))
+                    selected_savestate = static_cast<int>(i);
+                  if (selected)
+                    ImGui::SetItemDefaultFocus();
+                }
+                ImGui::EndCombo();
+              }
+            }
+            ImGui::Spacing();
+            ImGui::Separator();
           }
           else
           {
-            std::lock_guard lock(dialog.mutex);
-            dialog.error = std::move(error);
+            ImGui::TextUnformatted(
+                T("No extracted game is configured yet.", "Noch kein Spiel eingerichtet."));
           }
-        }
-      }
-      ImGui::SameLine();
-      if (ImGui::Button("Join Netplay", ImVec2(180 * scale, 42 * scale)))
-      {
-        if (ensure_controller())
-        {
-          config.netplay_nickname = netplay_nickname.data();
-          config.netplay_address = netplay_address.data();
-          config.netplay_port = static_cast<std::uint16_t>(netplay_port);
-          config.netplay_buffer = automatic_buffer ? "auto" : std::to_string(manual_buffer);
-          config.controllers = configured_controllers.empty()
-                                   ? std::vector<std::string>{selected_controller}
-                                   : configured_controllers;
-          config.controller = config.controllers.front();
-          config.show_fps_in_title = show_fps_in_title;
-          std::string error;
-          if (moderngekko::frontend::SaveConfig(user_directory, config, &error))
-          {
-            launch_mode = LaunchMode::Join;
-            done = true;
-          }
+          ImGui::Spacing();
+          ImGui::TextUnformatted(T("Game disc image", "Spiel-Abbild"));
+          if (selected_image)
+            ImGui::TextWrapped("%s", selected_image->string().c_str());
           else
-          {
-            std::lock_guard lock(dialog.mutex);
-            dialog.error = std::move(error);
-          }
-        }
-      }
-    }
-    else
-    {
-      ImGui::TextUnformatted("No extracted game is configured yet.");
-    }
+            ImGui::TextDisabled("%s", T("No ISO, WBFS, or RVZ selected",
+                                        "Keine ISO, WBFS oder RVZ ausgewählt"));
 
-    ImGui::Spacing();
-    ImGui::TextUnformatted("Graphics backend");
-    if (ImGui::BeginCombo("##graphics_backend",
-                          graphics_backends[graphics_backend_index].text))
-    {
-      for (std::size_t i = 0; i < graphics_backends.size(); ++i)
-      {
-        const bool selected = graphics_backend_index == static_cast<int>(i);
-        if (ImGui::Selectable(graphics_backends[i].text, selected))
-        {
-          const std::string previous = config.graphics_backend;
-          config.graphics_backend = graphics_backends[i].value;
-          config.show_fps_in_title = show_fps_in_title;
-          config.controller = selected_controller;
-          std::string error;
-          if (moderngekko::frontend::SaveConfig(user_directory, config, &error))
+          if (!extraction.running)
           {
-            graphics_backend_index = static_cast<int>(i);
+            if (ImGui::Button(T("Browse for ISO / WBFS / RVZ", "ISO / WBFS / RVZ auswählen")))
+            {
+              static constexpr SDL_DialogFileFilter filters[] = {
+                  {"Disc images", "iso;wbfs;rvz"}, {"ISO", "iso"}, {"WBFS", "wbfs"}, {"RVZ", "rvz"}};
+              const std::string documents = DocumentsDirectory().string();
+              SDL_ShowOpenFileDialog(FileDialogCallback, &dialog, window, filters,
+                                     static_cast<int>(std::size(filters)), documents.c_str(), false);
+            }
+            if (selected_image)
+            {
+              ImGui::SameLine();
+              if (ImGui::Button(T("Extract and Play", "Entpacken und spielen")))
+              {
+                extraction.completed = 0;
+                extraction.total = 1;
+                extraction.running = true;
+                {
+                  std::lock_guard lock(extraction.mutex);
+                  extraction.error.clear();
+                  extraction.finished_game.reset();
+                }
+                const fs::path image = *selected_image;
+                extraction_thread =
+                    std::jthread([image, user_directory, release_directory, &extraction] {
+                      ExtractDisc(image, user_directory, release_directory, &extraction);
+                    });
+              }
+            }
           }
           else
           {
-            config.graphics_backend = previous;
-            std::lock_guard lock(dialog.mutex);
-            dialog.error = std::move(error);
+            const float progress = std::min(
+                1.0f, static_cast<float>(extraction.completed.load()) / extraction.total.load());
+            ImGui::ProgressBar(progress, ImVec2(-1, 0));
           }
-        }
-        if (selected)
-          ImGui::SetItemDefaultFocus();
-      }
-      ImGui::EndCombo();
-    }
-    ImGui::Spacing();
-    const bool previous_fullscreen = fullscreen;
-    if (ImGui::Checkbox("Start in fullscreen", &fullscreen))
-    {
-      config.fullscreen = fullscreen;
-      config.show_fps_in_title = show_fps_in_title;
-      config.controller = selected_controller;
-      std::string error;
-      if (!moderngekko::frontend::SaveConfig(user_directory, config, &error))
-      {
-        fullscreen = previous_fullscreen;
-        config.fullscreen = previous_fullscreen;
-        std::lock_guard lock(dialog.mutex);
-        dialog.error = std::move(error);
-      }
-    }
-    // Saves a changed copy of the settings; the old ones stay on failure.
-    const auto apply_settings = [&](const auto& change) {
-      auto updated = config;
-      change(updated);
-      updated.show_fps_in_title = show_fps_in_title;
-      updated.controller = selected_controller;
-      std::string error;
-      if (moderngekko::frontend::SaveConfig(user_directory, updated, &error))
-      {
-        config = std::move(updated);
-        for (int i = 0; i < static_cast<int>(anti_aliasing_options.size()); ++i)
-        {
-          if (config.anti_aliasing == anti_aliasing_options[i])
-            anti_aliasing_index = i;
-        }
-        return;
-      }
-      std::lock_guard lock(dialog.mutex);
-      dialog.error = std::move(error);
-    };
-    ImGui::Spacing();
-    ImGui::TextUnformatted("Performance profile");
-    struct Profile
-    {
-      const char* name;
-      float resolution_scale;
-      const char* anti_aliasing;
-      int anisotropic_filtering;
-    };
-    static constexpr std::array profiles{
-        Profile{"Battery", 0.5f, "None", 1},
-        Profile{"Balanced", 1.0f, "None", 4},
-        Profile{"Quality", 1.0f, "MSAAx4", 16},
-    };
-    for (const Profile& profile : profiles)
-    {
-      if (&profile != &profiles.front())
-        ImGui::SameLine();
-      if (ImGui::Button(profile.name))
-      {
-        apply_settings([&](auto& updated) {
-          updated.resolution_scale = profile.resolution_scale;
-          updated.anti_aliasing = profile.anti_aliasing;
-          updated.anisotropic_filtering = profile.anisotropic_filtering;
-        });
-      }
-    }
-    ImGui::Spacing();
-    ImGui::TextUnformatted("Picture shape");
-    static constexpr std::array aspect_ratios{"Fill", "16:9", "4:3"};
-    static constexpr std::array aspect_labels{"Fill the screen (wider view)", "16:9 with bars",
-                                              "4:3 with bars"};
-    for (std::size_t i = 0; i < aspect_ratios.size(); ++i)
-    {
-      if (i != 0)
-        ImGui::SameLine();
-      if (ImGui::RadioButton(aspect_labels[i], config.aspect_ratio == aspect_ratios[i]))
-        apply_settings([&](auto& updated) { updated.aspect_ratio = aspect_ratios[i]; });
-    }
-    ImGui::Spacing();
-    bool enable_60fps = config.enable_60fps;
-    if (ImGui::Checkbox("60 FPS", &enable_60fps))
-      apply_settings([&](auto& updated) { updated.enable_60fps = enable_60fps; });
-    ImGui::SameLine();
-    bool vsync = config.vsync;
-    if (ImGui::Checkbox("VSync", &vsync))
-      apply_settings([&](auto& updated) { updated.vsync = vsync; });
-    ImGui::Spacing();
-    ImGui::TextUnformatted("Anisotropic filtering");
-    ImGui::SetNextItemWidth(260 * scale);
-    if (ImGui::BeginCombo("##anisotropic_filtering",
-                          (std::to_string(config.anisotropic_filtering) + "x").c_str()))
-    {
-      for (const int level : {1, 2, 4, 8, 16})
-      {
-        if (ImGui::Selectable((std::to_string(level) + "x").c_str(),
-                              config.anisotropic_filtering == level))
-        {
-          apply_settings([&](auto& updated) { updated.anisotropic_filtering = level; });
-        }
-      }
-      ImGui::EndCombo();
-    }
-    ImGui::Spacing();
-    ImGui::TextUnformatted("Anti-aliasing");
-    ImGui::SetNextItemWidth(260 * scale);
-    if (ImGui::BeginCombo("##anti_aliasing",
-                          anti_aliasing_options[anti_aliasing_index]))
-    {
-      for (int i = 0;
-           i < static_cast<int>(anti_aliasing_options.size()); ++i)
-      {
-        const bool selected = anti_aliasing_index == i;
-        if (ImGui::Selectable(anti_aliasing_options[i], selected))
-        {
-          const std::string previous = config.anti_aliasing;
-          config.anti_aliasing = anti_aliasing_options[i];
-          config.show_fps_in_title = show_fps_in_title;
-          config.controller = selected_controller;
-          std::string error;
-          if (moderngekko::frontend::SaveConfig(user_directory, config, &error))
-            anti_aliasing_index = i;
-          else
-          {
-            config.anti_aliasing = previous;
-            std::lock_guard lock(dialog.mutex);
-            dialog.error = std::move(error);
-          }
-        }
-        if (selected)
-          ImGui::SetItemDefaultFocus();
-      }
-      ImGui::EndCombo();
-    }
-    ImGui::Spacing();
-    bool graphics_mods = config.graphics_mods;
-    if (ImGui::Checkbox("Enable graphics mods", &graphics_mods))
-    {
-      const bool previous_graphics_mods = config.graphics_mods;
-      config.graphics_mods = graphics_mods;
-      config.show_fps_in_title = show_fps_in_title;
-      config.controller = selected_controller;
-      std::string error;
-      if (!moderngekko::frontend::SaveConfig(user_directory, config, &error))
-      {
-        graphics_mods = previous_graphics_mods;
-        config.graphics_mods = previous_graphics_mods;
-        std::lock_guard lock(dialog.mutex);
-        dialog.error = std::move(error);
-      }
-    }
-    bool custom_textures = config.custom_textures;
-    if (ImGui::Checkbox("Load custom textures", &custom_textures))
-    {
-      const bool previous_custom_textures = config.custom_textures;
-      config.custom_textures = custom_textures;
-      config.show_fps_in_title = show_fps_in_title;
-      config.controller = selected_controller;
-      std::string error;
-      if (!moderngekko::frontend::SaveConfig(user_directory, config, &error))
-      {
-        custom_textures = previous_custom_textures;
-        config.custom_textures = previous_custom_textures;
-        std::lock_guard lock(dialog.mutex);
-        dialog.error = std::move(error);
-      }
-    }
-    ImGui::Spacing();
-    ImGui::TextUnformatted("Internal resolution scale");
-    const float previous_resolution_scale = config.resolution_scale;
-    ImGui::SetNextItemWidth(260 * scale);
-    ImGui::SliderFloat("##resolution_scale", &config.resolution_scale, 0.5f, 2.0f,
-                       "%.2fx");
-    if (ImGui::IsItemDeactivatedAfterEdit())
-    {
-      std::string error;
-      if (!moderngekko::frontend::SaveConfig(user_directory, config.resolution_scale,
-                                             show_fps_in_title, selected_controller, &error))
-      {
-        config.resolution_scale = previous_resolution_scale;
-        std::lock_guard lock(dialog.mutex);
-        dialog.error = std::move(error);
-      }
-    }
-    ImGui::SameLine();
-    ImGui::TextDisabled("1.00x renders at window size");
-    const bool previous_show_fps_in_title = show_fps_in_title;
-    if (ImGui::Checkbox("Show FPS in window title", &show_fps_in_title))
-    {
-      std::string error;
-      if (!moderngekko::frontend::SaveConfig(user_directory, config.resolution_scale,
-                                             show_fps_in_title, selected_controller, &error))
-      {
-        show_fps_in_title = previous_show_fps_in_title;
-        std::lock_guard lock(dialog.mutex);
-        dialog.error = std::move(error);
-      }
-      else
-      {
-        config.show_fps_in_title = show_fps_in_title;
-      }
-    }
-    ImGui::Spacing();
-    ImGui::TextUnformatted("Controller profile");
-    const char* controller_preview = controller_index >= 0
-                                         ? controllers[controller_index].label.c_str()
-                                     : selected_controller.empty() ? "No SDL gamepad detected"
-                                                                   : selected_controller.c_str();
-    if (ImGui::BeginCombo("##controller", controller_preview))
-    {
-      for (std::size_t i = 0; i < controllers.size(); ++i)
-      {
-        const bool selected = controller_index == static_cast<int>(i);
-        if (ImGui::Selectable(controllers[i].label.c_str(), selected))
-        {
-          controller_index = static_cast<int>(i);
-          selected_controller = controllers[i].device;
-          controller_status =
-              controller_profile_exists
-                  ? "Existing " + std::string(CONTROLLER_PROFILE_NAME) + " unchanged"
-                  : "Ready to generate controller profile";
-        }
-        if (selected)
-          ImGui::SetItemDefaultFocus();
-      }
-      ImGui::EndCombo();
-    }
-    ImGui::BeginDisabled(controller_index < 0);
-    const std::string replace_profile =
-        "Replace with generated " + std::string(GENERATED_PROFILE_LABEL);
-    if (ImGui::Button(replace_profile.c_str()))
-      select_controller(controller_index);
-    ImGui::EndDisabled();
-    ImGui::Spacing();
-    ImGui::TextUnformatted("Netplay");
-    ImGui::SetNextItemWidth(220 * scale);
-    ImGui::InputText("Nickname", netplay_nickname.data(), netplay_nickname.size());
-    ImGui::SetNextItemWidth(220 * scale);
-    ImGui::InputText("Host / IP", netplay_address.data(), netplay_address.size());
-    ImGui::SetNextItemWidth(120 * scale);
-    ImGui::InputInt("UDP port", &netplay_port);
-    netplay_port = std::clamp(netplay_port, 1, 65535);
-    ImGui::Checkbox("Automatic input buffer", &automatic_buffer);
-    if (!automatic_buffer)
-    {
-      ImGui::SetNextItemWidth(180 * scale);
-      ImGui::SliderInt("Buffer frames", &manual_buffer, 1, 20);
-    }
-    ImGui::Spacing();
-    ImGui::TextUnformatted("Game disc image");
-    if (selected_image)
-      ImGui::TextWrapped("%s", selected_image->string().c_str());
-    else
-      ImGui::TextDisabled("No ISO, WBFS, or RVZ selected");
-
-    if (!extraction.running)
-    {
-      if (ImGui::Button("Browse for ISO / WBFS / RVZ"))
-      {
-        static constexpr SDL_DialogFileFilter filters[] = {
-            {"Disc images", "iso;wbfs;rvz"},
-            {"ISO", "iso"},
-            {"WBFS", "wbfs"},
-            {"RVZ", "rvz"}};
-        const std::string documents = DocumentsDirectory().string();
-        SDL_ShowOpenFileDialog(FileDialogCallback, &dialog, window, filters,
-                               static_cast<int>(std::size(filters)), documents.c_str(), false);
-      }
-      if (selected_image)
-      {
-        ImGui::SameLine();
-        if (ImGui::Button("Extract and Play"))
-        {
-          extraction.completed = 0;
-          extraction.total = 1;
-          extraction.running = true;
           {
             std::lock_guard lock(extraction.mutex);
-            extraction.error.clear();
-            extraction.finished_game.reset();
+            if (!extraction.status.empty())
+              ImGui::TextWrapped("%s", extraction.status.c_str());
+            if (!extraction.error.empty())
+              ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.3f, 1.0f), "%s", extraction.error.c_str());
           }
-          const fs::path image = *selected_image;
-          extraction_thread = std::jthread([image, user_directory, release_directory, &extraction]
-                                           {
-                                             ExtractDisc(image, user_directory,
-                                                         release_directory, &extraction);
-                                           });
+          ImGui::Spacing();
+          if (controllers.empty())
+          {
+            ImGui::TextDisabled("%s", T("No controller connected; the keyboard works too.",
+                                        "Kein Controller verbunden, die Tastatur geht auch."));
+          }
+          else
+          {
+            for (const ControllerOption& controller : controllers)
+              ImGui::Text("Controller: %s", controller.label.c_str());
+          }
+          ImGui::EndTabItem();
         }
+
+        if (settings.DrawTabs(&config, scale))
+          save_config();
+
+        if (!game && ImGui::BeginTabItem("Netplay"))
+        {
+          ImGui::Spacing();
+          ImGui::SetNextItemWidth(260 * scale);
+          ImGui::InputText(T("Nickname", "Spielername"), netplay_nickname.data(),
+                           netplay_nickname.size());
+          ImGui::SetNextItemWidth(260 * scale);
+          ImGui::InputText("Host / IP", netplay_address.data(), netplay_address.size());
+          ImGui::SetNextItemWidth(160 * scale);
+          ImGui::InputInt("UDP port", &netplay_port);
+          netplay_port = std::clamp(netplay_port, 1, 65535);
+          ImGui::Checkbox(T("Automatic input buffer", "Automatischer Eingabepuffer"),
+                          &automatic_buffer);
+          if (!automatic_buffer)
+          {
+            ImGui::SetNextItemWidth(260 * scale);
+            ImGui::SliderInt(T("Buffer frames", "Puffer in Bildern"), &manual_buffer, 1, 20);
+          }
+          ImGui::TextUnformatted("Controller");
+          ImGui::SetNextItemWidth(260 * scale);
+          const char* controller_preview = controller_index >= 0 ?
+                                               controllers[controller_index].label.c_str() :
+                                               T("none", "keiner");
+          if (ImGui::BeginCombo("##controller", controller_preview))
+          {
+            for (std::size_t i = 0; i < controllers.size(); ++i)
+            {
+              const bool selected = controller_index == static_cast<int>(i);
+              if (ImGui::Selectable(controllers[i].label.c_str(), selected))
+                select_controller(static_cast<int>(i));
+              if (selected)
+                ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+          }
+          ImGui::Spacing();
+          ImGui::BeginDisabled(!current_metadata);
+          // Netplay needs one controller profile that every player agrees on.
+          const auto start_netplay = [&](LaunchMode mode) {
+            if (!ensure_controller())
+              return;
+            config.netplay_nickname = netplay_nickname.data();
+            config.netplay_address = netplay_address.data();
+            config.netplay_port = static_cast<std::uint16_t>(netplay_port);
+            config.netplay_buffer = automatic_buffer ? "auto" : std::to_string(manual_buffer);
+            config.controllers = configured_controllers.empty() ?
+                                     std::vector<std::string>{selected_controller} :
+                                     configured_controllers;
+            config.controller = config.controllers.front();
+            if (save_config())
+            {
+              launch_mode = mode;
+              done = true;
+            }
+          };
+          if (ImGui::Button(T("Host", "Eröffnen"), large_button))
+            start_netplay(LaunchMode::Host);
+          ImGui::SameLine();
+          if (ImGui::Button(T("Join", "Beitreten"), large_button))
+            start_netplay(LaunchMode::Join);
+          ImGui::EndDisabled();
+          ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
       }
-    }
-    else
-    {
-      const float progress =
-          std::min(1.0f, static_cast<float>(extraction.completed.load()) / extraction.total.load());
-      ImGui::ProgressBar(progress, ImVec2(-1, 0));
-    }
+      {
+        std::lock_guard lock(dialog.mutex);
+        if (!dialog.error.empty())
+          ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.3f, 1.0f), "%s", dialog.error.c_str());
+      }
+      ImGui::End();
 
-    {
-      std::lock_guard lock(extraction.mutex);
-      if (!extraction.status.empty())
-        ImGui::TextWrapped("%s", extraction.status.c_str());
-      if (!extraction.error.empty())
-        ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.3f, 1.0f), "%s", extraction.error.c_str());
+      ImGui::Render();
+      SDL_SetRenderScale(renderer, io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y);
+      SDL_SetRenderDrawColor(renderer, 18, 20, 28, 255);
+      SDL_RenderClear(renderer);
+      ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
+      SDL_RenderPresent(renderer);
     }
-    {
-      std::lock_guard lock(dialog.mutex);
-      if (!dialog.error.empty())
-        ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.3f, 1.0f), "%s", dialog.error.c_str());
-    }
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::TextWrapped("Controller: %s", controller_status.c_str());
-    ImGui::End();
-
-    ImGui::Render();
-    SDL_SetRenderScale(renderer, io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y);
-    SDL_SetRenderDrawColor(renderer, 18, 20, 28, 255);
-    SDL_RenderClear(renderer);
-    ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
-    SDL_RenderPresent(renderer);
-  }
+    return std::nullopt;
+  };
+  run_window(nullptr);
 
   if (extraction_thread.joinable())
     extraction_thread.join();
@@ -1366,8 +1169,9 @@ int main(int argc, char** argv)
       else
       {
         SDL_HideWindow(window);
-        int exit_code = 1;
-        const bool waited = SDL_WaitProcess(process, true, &exit_code);
+        const std::optional<int> finished = run_window(process);
+        const bool waited = finished.has_value();
+        const int exit_code = finished.value_or(1);
         SDL_DestroyProcess(process);
         if (!waited || exit_code != 0)
         {

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "moderngekko/tuning.hpp"
+
 #include "moderngekko/game.hpp"
 #include "moderngekko/module_abi.h"
 
@@ -81,6 +83,7 @@ struct RuntimeConfig
   bool show_stats = false;
   bool show_fps_in_title = true;
   std::optional<std::string> window_title;
+  Tuning tuning;
   std::optional<std::filesystem::path> load_state_path;
   AutomationSettings automation;
 };
@@ -143,6 +146,8 @@ public:
   // Changes the picture settings of a running game. Safe from any thread. The
   // backend cannot change after Create and is ignored.
   void UpdateGraphics(const GraphicsSettings& graphics, bool show_stats);
+  // The same for everything in Tuning: picture, controller, cheats and so on.
+  void UpdateTuning(const Tuning& tuning);
 
   const RuntimeConfig& GetConfig() const;
   const GameMetadata& GetGameMetadata() const;

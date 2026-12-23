@@ -67,9 +67,11 @@ set_target_properties("${COLORS_MODULE_TARGET}" PROPERTIES
 # Keep the wrapper sources out of the generated-chunk unity batches so a
 # change to the HLE layer does not force unrelated chunk files to be rebuilt.
 set_source_files_properties("${COLORS_BATCH_SOURCE}" "${COLORS_HLE_SOURCE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/cheats.c"
     PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 
-target_sources("${COLORS_MODULE_TARGET}" PRIVATE "${COLORS_BATCH_SOURCE}")
+target_sources("${COLORS_MODULE_TARGET}" PRIVATE "${COLORS_BATCH_SOURCE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/cheats.c")
 if(COLORS_CPK_HLE)
     target_sources("${COLORS_MODULE_TARGET}" PRIVATE "${COLORS_HLE_SOURCE}")
     target_compile_definitions("${COLORS_MODULE_TARGET}" PRIVATE COLORS_CPK_HLE)
@@ -92,3 +94,25 @@ file(GLOB COLORS_CPU_SOURCES "${GXRUNTIME_DIR}/src/core/cpu*.c")
 set_source_files_properties(${COLORS_CPU_SOURCES}
     TARGET_DIRECTORY "${COLORS_MODULE_TARGET}"
     PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+
+# Which code the game really runs, recorded while playing. It lets the compiler
+# lay out and inline the hot paths of the 290 MB of translated code. A stale
+# profile only loses its effect on the functions that changed.
+# Record a new one with tools/record_profile.sh.
+set(COLORS_PROFILE "${CMAKE_CURRENT_SOURCE_DIR}/${GAME_ID}.profdata" CACHE FILEPATH
+    "Clang profile for the module; empty builds without one")
+option(COLORS_RECORD_PROFILE "Build a slow module that records a profile" OFF)
+if(CMAKE_C_COMPILER_ID MATCHES "Clang" AND NOT MSVC)
+    if(COLORS_RECORD_PROFILE)
+        target_compile_options("${COLORS_MODULE_TARGET}" PRIVATE -fprofile-generate)
+        target_link_options("${COLORS_MODULE_TARGET}" PRIVATE -fprofile-generate)
+    elseif(COLORS_PROFILE AND EXISTS "${COLORS_PROFILE}")
+        target_compile_options("${COLORS_MODULE_TARGET}" PRIVATE
+            "-fprofile-use=${COLORS_PROFILE}"
+            -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date)
+        target_link_options("${COLORS_MODULE_TARGET}" PRIVATE
+            "-fprofile-use=${COLORS_PROFILE}")
+        set_property(TARGET "${COLORS_MODULE_TARGET}" APPEND PROPERTY
+            LINK_DEPENDS "${COLORS_PROFILE}")
+    endif()
+endif()

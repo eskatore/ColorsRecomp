@@ -2,6 +2,7 @@
 
 #include "AudioCommon/AudioCommon.h"
 #include "Common/Config/Config.h"
+#include "Common/DynamicLibrary.h"
 #include "Common/HookableEvent.h"
 #include "Common/StringUtil.h"
 #include "Core/Boot/Boot.h"
@@ -26,16 +27,22 @@
 #include "Core/State.h"
 #include "Core/System.h"
 #include "DolphinNoGUI/Platform.h"
+#include "InputCommon/ControllerEmu/Control/Control.h"
 #include "InputCommon/ControllerEmu/ControlGroup/ControlGroup.h"
+#include "InputCommon/ControllerEmu/Setting/NumericSetting.h"
 #include "InputCommon/ControllerInterface/ControllerInterface.h"
 #include "InputCommon/ControllerInterface/CoreDevice.h"
 #include "InputCommon/ControllerInterface/Touch/InputOverrider.h"
 #include "InputCommon/InputConfig.h"
 #include "UICommon/UICommon.h"
+#include "VideoCommon/FramePacing.h"
 #include "VideoCommon/FrameDumper.h"
 #include "VideoCommon/PerformanceMetrics.h"
+#include "VideoCommon/PostProcessing.h"
+#include "VideoCommon/Present.h"
 #include "VideoCommon/VideoEvents.h"
 #include "VideoCommon/VideoConfig.h"
+#include "../module/cheats.h"
 #include "automation_protocol.hpp"
 #include "dolphin_runtime_internal.hpp"
 #ifdef MODERNGEKKO_IOS
@@ -48,6 +55,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cctype>
 #include <charconv>
 #include <chrono>
@@ -236,50 +244,50 @@ u32 ResolveIdlePc(const std::string &game_id) {
 // than replacing the expression or changing the pad's default device.
 // ---------------------------------------------------------------------------
 
+using moderngekko::Action;
+using moderngekko::Tuning;
+
+
 struct GamepadInputState {
   // Controller qualifier assigned to GameCube pad 1..4. Empty means free.
   std::array<std::string, 4> ports;
   // Every device we have ever auto-bound, so later hotplug events can remove
   // stale SDL terms without disturbing keyboard terms.
   std::set<std::string> auto_devices;
+  Tuning tuning;
 };
 
-struct GamepadBinding {
+struct PadControl {
   PadGroup group;
-  std::string_view control;
-  std::string_view sdl_control;
+  std::string_view name;
+  Action action;
+  bool digital = false;
 };
 
-std::span<const GamepadBinding> GamepadBindings() {
-  // Nintendo face-button layout: the physical south/west/east/north buttons
-  // are A/B/X/Y. SDL's positional names keep this correct across devices.
-  static constexpr std::array<GamepadBinding, 23> bindings{{
-      {PadGroup::Buttons, GCPad::A_BUTTON, "Button S"},
-      {PadGroup::Buttons, GCPad::B_BUTTON, "Button E"},
-      {PadGroup::Buttons, GCPad::X_BUTTON, "Button W"},
-      {PadGroup::Buttons, GCPad::Y_BUTTON, "Button N"},
-      {PadGroup::Buttons, GCPad::Z_BUTTON, "Shoulder R"},
-      {PadGroup::Buttons, GCPad::START_BUTTON, "Start"},
-      {PadGroup::MainStick, "Up", "Left Y+"},
-      {PadGroup::MainStick, "Down", "Left Y-"},
-      {PadGroup::MainStick, "Left", "Left X-"},
-      {PadGroup::MainStick, "Right", "Left X+"},
-      {PadGroup::CStick, "Up", "Right Y+"},
-      {PadGroup::CStick, "Down", "Right Y-"},
-      {PadGroup::CStick, "Left", "Right X-"},
-      {PadGroup::CStick, "Right", "Right X+"},
-      {PadGroup::Triggers, GCPad::L_DIGITAL, "Trigger L"},
-      {PadGroup::Triggers, GCPad::R_DIGITAL, "Trigger R"},
-      {PadGroup::Triggers, GCPad::L_ANALOG, "Trigger L"},
-      {PadGroup::Triggers, GCPad::R_ANALOG, "Trigger R"},
-      {PadGroup::DPad, "Up", "Pad N"},
-      {PadGroup::DPad, "Down", "Pad S"},
-      {PadGroup::DPad, "Left", "Pad W"},
-      {PadGroup::DPad, "Right", "Pad E"},
-      {PadGroup::Rumble, "Motor", "Motor"},
-  }};
-  return bindings;
-}
+constexpr PadControl PAD_CONTROLS[] = {
+    {PadGroup::Buttons, GCPad::A_BUTTON, Action::A, true},
+    {PadGroup::Buttons, GCPad::B_BUTTON, Action::B, true},
+    {PadGroup::Buttons, GCPad::X_BUTTON, Action::X, true},
+    {PadGroup::Buttons, GCPad::Y_BUTTON, Action::Y, true},
+    {PadGroup::Buttons, GCPad::Z_BUTTON, Action::Z, true},
+    {PadGroup::Buttons, GCPad::START_BUTTON, Action::Start, true},
+    {PadGroup::Triggers, GCPad::L_DIGITAL, Action::L, true},
+    {PadGroup::Triggers, GCPad::R_DIGITAL, Action::R, true},
+    {PadGroup::Triggers, GCPad::L_ANALOG, Action::L},
+    {PadGroup::Triggers, GCPad::R_ANALOG, Action::R},
+    {PadGroup::MainStick, "Up", Action::StickUp},
+    {PadGroup::MainStick, "Down", Action::StickDown},
+    {PadGroup::MainStick, "Left", Action::StickLeft},
+    {PadGroup::MainStick, "Right", Action::StickRight},
+    {PadGroup::CStick, "Up", Action::CStickUp},
+    {PadGroup::CStick, "Down", Action::CStickDown},
+    {PadGroup::CStick, "Left", Action::CStickLeft},
+    {PadGroup::CStick, "Right", Action::CStickRight},
+    {PadGroup::DPad, "Up", Action::PadUp, true},
+    {PadGroup::DPad, "Down", Action::PadDown, true},
+    {PadGroup::DPad, "Left", Action::PadLeft, true},
+    {PadGroup::DPad, "Right", Action::PadRight, true},
+};
 
 std::string QuoteControlExpression(std::string expression) {
   // Control names, and SDL device names, routinely contain spaces and
@@ -294,66 +302,81 @@ std::string MakeSdlControlExpression(const std::string &device,
   return QuoteControlExpression(device + ":" + std::string(control));
 }
 
-// Remove one exact top-level OR term, leaving every other term (including the
-// keyboard defaults) byte-for-byte intact.
-std::string RemoveExpressionTerm(const std::string &expression,
-                                 const std::string &term) {
-  std::vector<std::string> terms;
-  std::size_t start = 0;
-  while (true) {
-    const std::size_t separator = expression.find(" | ", start);
-    terms.push_back(expression.substr(
-        start, separator == std::string::npos ? std::string::npos
-                                              : separator - start));
-    if (separator == std::string::npos)
-      break;
-    start = separator + 3;
-  }
-
-  std::erase(terms, term);
-
+// Removes every top-level OR term that reads DEVICE, leaving the others
+// (including the keyboard's) as they are.
+std::string RemoveDeviceTerms(const std::string &expression,
+                              const std::string &device) {
+  const std::string reads_device = "`" + device + ":";
   std::string result;
-  for (const std::string &part : terms) {
-    if (!result.empty())
-      result += " | ";
-    result += part;
+  for (std::size_t start = 0; start <= expression.size();) {
+    const std::size_t separator =
+        std::min(expression.find(" | ", start), expression.size());
+    const std::string term = expression.substr(start, separator - start);
+    if (!term.empty() && term.find(reads_device) == std::string::npos) {
+      if (!result.empty())
+        result += " | ";
+      result += term;
+    }
+    start = separator + 3;
   }
   return result;
 }
 
-void ModifySdlBinding(ControllerEmu::ControlGroup *group,
-                      std::string_view control_name, const std::string &device,
-                      std::string_view sdl_control, bool add) {
-  if (!group)
-    return;
-
-  for (const auto &control : group->controls) {
-    if (std::string_view(control->name) != control_name)
-      continue;
-
-    const std::string binding =
-        MakeSdlControlExpression(device, sdl_control);
-    std::string expression = control->control_ref->GetExpression();
-    if (add) {
-      if (expression.find(binding) != std::string::npos)
-        return;
-      if (!expression.empty())
-        expression += " | ";
-      expression += binding;
-    } else {
-      expression = RemoveExpressionTerm(expression, binding);
+ControllerEmu::Control *FindControl(GCPad *pad, PadGroup group,
+                                    std::string_view name) {
+  ControllerEmu::ControlGroup *const controls = pad->GetGroup(group);
+  if (controls) {
+    for (const auto &control : controls->controls) {
+      if (std::string_view(control->name) == name)
+        return control.get();
     }
-    control->control_ref->SetExpression(std::move(expression));
-    return;
   }
+  return nullptr;
 }
 
-void ApplyGamepadBindings(GCPad *pad, const std::string &device, bool add) {
-  if (!pad)
-    return;
-  for (const GamepadBinding &binding : GamepadBindings()) {
-    ModifySdlBinding(pad->GetGroup(binding.group), binding.control, device,
-                     binding.sdl_control, add);
+void AddTerm(ControllerEmu::Control *control, const std::string &term) {
+  std::string expression = control->control_ref->GetExpression();
+  if (!expression.empty())
+    expression += " | ";
+  control->control_ref->SetExpression(expression + term);
+}
+
+void ApplyGamepadBindings(GCPad *pad, const std::string &device,
+                          const Tuning &tuning) {
+  for (const PadControl &pad_control : PAD_CONTROLS) {
+    const std::string &source =
+        tuning.gamepad[static_cast<std::size_t>(pad_control.action)];
+    ControllerEmu::Control *const control =
+        FindControl(pad, pad_control.group, pad_control.name);
+    if (!control || source.empty())
+      continue;
+    std::string term = MakeSdlControlExpression(device, source);
+    if (pad_control.digital && source.starts_with("Trigger"))
+      term = fmt::format("({} > {:.2f})", term, tuning.trigger_threshold / 100.0);
+    AddTerm(control, term);
+  }
+  if (ControllerEmu::Control *const motor =
+          FindControl(pad, PadGroup::Rumble, "Motor");
+      motor && tuning.vibration)
+    AddTerm(motor, MakeSdlControlExpression(device, "Motor"));
+}
+
+void ApplyStickSettings(GCPad *pad, const Tuning &tuning) {
+  for (const PadGroup group : {PadGroup::MainStick, PadGroup::CStick}) {
+    ControllerEmu::ControlGroup *const stick = pad->GetGroup(group);
+    if (!stick)
+      continue;
+    for (const char *direction : {"Up", "Down", "Left", "Right"}) {
+      if (ControllerEmu::Control *const control =
+              FindControl(pad, group, direction))
+        control->control_ref->range = tuning.stick_range / 100.0;
+    }
+    for (const auto &setting : stick->numeric_settings) {
+      if (std::string_view(setting->GetININame()) == "Dead Zone" &&
+          setting->GetType() == ControllerEmu::SettingType::Double)
+        static_cast<ControllerEmu::NumericSetting<double> *>(setting.get())
+            ->SetValue(tuning.stick_deadzone);
+    }
   }
 }
 
@@ -378,6 +401,7 @@ void ApplyAutomaticGamepadMappings(GamepadInputState &state) {
     return;
 
   const std::vector<std::string> gamepads = ConnectedSdlGamepads();
+  const auto lock = ControllerEmu::EmulatedController::GetStateLock();
 
   // Free the ports of controllers that are no longer connected.
   for (std::string &assigned : state.ports) {
@@ -406,7 +430,6 @@ void ApplyAutomaticGamepadMappings(GamepadInputState &state) {
 
   // Rebuild the SDL terms on each pad: strip every auto-bound controller,
   // then add the one assigned to this port. Keyboard terms are never touched.
-  const auto lock = ControllerEmu::EmulatedController::GetStateLock();
   const int pad_count =
       std::min<int>(config->GetControllerCount(),
                     static_cast<int>(state.ports.size()));
@@ -414,12 +437,25 @@ void ApplyAutomaticGamepadMappings(GamepadInputState &state) {
     auto *pad = static_cast<GCPad *>(config->GetController(i));
     if (!pad)
       continue;
-    for (const std::string &device : state.auto_devices)
-      ApplyGamepadBindings(pad, device, false);
+    for (const PadGroup group :
+         {PadGroup::Buttons, PadGroup::Triggers, PadGroup::MainStick,
+          PadGroup::CStick, PadGroup::DPad, PadGroup::Rumble}) {
+      ControllerEmu::ControlGroup *const controls = pad->GetGroup(group);
+      if (!controls)
+        continue;
+      for (const auto &control : controls->controls) {
+        std::string expression = control->control_ref->GetExpression();
+        for (const std::string &device : state.auto_devices)
+          expression = RemoveDeviceTerms(expression, device);
+        control->control_ref->SetExpression(std::move(expression));
+      }
+    }
     const std::string &assigned =
         state.ports[static_cast<std::size_t>(i)];
-    if (!assigned.empty())
-      ApplyGamepadBindings(pad, assigned, true);
+    if (!assigned.empty()) {
+      ApplyGamepadBindings(pad, assigned, state.tuning);
+      ApplyStickSettings(pad, state.tuning);
+    }
     pad->UpdateReferences(g_controller_interface);
   }
 
@@ -844,15 +880,15 @@ void AutomationLoop(Runtime& runtime, ImplT& impl, std::stop_token stop_token)
 namespace {
 // Dolphin picks these up between frames, so they also apply to a running game.
 void ApplyGraphicsSettings(const GraphicsSettings &graphics) {
-  // The game draws for 16:9. For any other shape the projection is widened to
-  // match, so the player sees more of the level instead of a distorted image.
+  // The game draws for about 16:9. The projection is made to fit the shape of the
+  // picture exactly, so a wide one shows more of the level and nothing is distorted.
   const std::string &aspect_ratio = graphics.aspect_ratio;
   const bool fill_window = aspect_ratio == "Fill";
   Config::SetBase(Config::GFX_ASPECT_RATIO,
                   fill_window             ? AspectMode::Stretch
                   : aspect_ratio == "4:3" ? AspectMode::ForceStandard
                                           : AspectMode::ForceWide);
-  Config::SetBase(Config::GFX_WIDESCREEN_HACK, fill_window || aspect_ratio == "4:3");
+  Config::SetBase(Config::GFX_WIDESCREEN_HACK, true);
   const auto anisotropy = [&] {
     switch (graphics.anisotropic_filtering) {
     case 16:
@@ -870,8 +906,6 @@ void ApplyGraphicsSettings(const GraphicsSettings &graphics) {
   Config::SetBase(Config::GFX_ENHANCE_MAX_ANISOTROPY, anisotropy);
   Config::SetBase(Config::GFX_MODS_ENABLE, graphics.graphics_mods);
   Config::SetBase(Config::GFX_HIRES_TEXTURES,
-                  graphics.custom_textures);
-  Config::SetBase(Config::GFX_CACHE_HIRES_TEXTURES,
                   graphics.custom_textures);
 
   // Render the EFB at the window's draw-rectangle size, then apply the user's
@@ -896,6 +930,82 @@ void ApplyGraphicsSettings(const GraphicsSettings &graphics) {
                  anti_aliasing.supersampling ? "SSAA" : "MSAA");
 }
 
+void ApplyPictureTuning(const Tuning &tuning) {
+  const auto pick = [](const std::string &value, auto fallback,
+                       std::initializer_list<std::pair<const char *, decltype(fallback)>>
+                           options) {
+    for (const auto &[name, option] : options) {
+      if (value == name)
+        return option;
+    }
+    return fallback;
+  };
+
+  Config::SetBase(Config::GFX_ENHANCE_FORCE_TEXTURE_FILTERING,
+                  pick(tuning.texture_filtering, TextureFilteringMode::Default,
+                       {{"Sharp", TextureFilteringMode::Nearest},
+                        {"Smooth", TextureFilteringMode::Linear}}));
+  Config::SetBase(Config::GFX_ENHANCE_OUTPUT_RESAMPLING,
+                  pick(tuning.output_scaling, OutputResamplingMode::Default,
+                       {{"Bicubic", OutputResamplingMode::CatmullRom},
+                        {"Sharp", OutputResamplingMode::SharpBilinear},
+                        {"Area", OutputResamplingMode::AreaSampling}}));
+  Config::SetBase(Config::GFX_DISABLE_FOG, !tuning.fog);
+  Config::SetBase(Config::GFX_ENABLE_PIXEL_LIGHTING, tuning.pixel_lighting);
+  Config::SetBase(Config::GFX_ENHANCE_FORCE_TRUE_COLOR, tuning.true_color);
+  Config::SetBase(Config::GFX_ENHANCE_DISABLE_COPY_FILTER, !tuning.flicker_filter);
+
+  // The extra pass over the picture is only worth its cost when it does something.
+  const Tuning neutral;
+  const bool adjusts_picture = tuning.brightness != neutral.brightness ||
+                               tuning.contrast != neutral.contrast ||
+                               tuning.saturation != neutral.saturation ||
+                               tuning.gamma != neutral.gamma ||
+                               tuning.sharpness != neutral.sharpness;
+  VideoCommon::PostProcessingConfiguration::SetOverrides(
+      {{"BRIGHTNESS", tuning.brightness / 100.0f},
+       {"CONTRAST", tuning.contrast / 100.0f},
+       {"SATURATION", tuning.saturation / 100.0f},
+       {"GAMMA", tuning.gamma / 100.0f},
+       {"SHARPNESS", tuning.sharpness / 100.0f}});
+  Config::SetBase(Config::GFX_ENHANCE_POST_SHADER,
+                  std::string(adjusts_picture ? "PictureControls" : ""));
+
+  Config::SetBase(Config::GFX_HIRES_TEXTURE_HALVINGS,
+                  pick(tuning.texture_quality, 0, {{"Half", 1}, {"Quarter", 2}}));
+  Config::SetBase(Config::GFX_HIRES_TEXTURE_COMPRESSION, tuning.compress_textures);
+  Config::SetBase(Config::GFX_CACHE_HIRES_TEXTURES, tuning.preload_textures);
+
+  Config::SetBase(Config::GFX_SHADER_COMPILATION_MODE,
+                  pick(tuning.shader_mode, ShaderCompilationMode::AsynchronousUberShaders,
+                       {{"Skip", ShaderCompilationMode::AsynchronousSkipRendering},
+                        {"Wait", ShaderCompilationMode::Synchronous}}));
+  Config::SetBase(Config::GFX_SAFE_TEXTURE_CACHE_COLOR_SAMPLES,
+                  pick(tuning.texture_checks, 128, {{"Medium", 512}, {"Exact", 0}}));
+  Config::SetBase(Config::GFX_HACK_SKIP_EFB_COPY_TO_RAM, !tuning.exact_effects);
+}
+
+// Clock, speed and cheats would let the players of a network game drift apart.
+void ApplyGameTuning(const Tuning &tuning, bool netplay) {
+  const int cpu_clock = netplay ? 100 : tuning.cpu_clock;
+  Config::SetBase(Config::MAIN_OVERCLOCK_ENABLE, cpu_clock != 100);
+  Config::SetBase(Config::MAIN_OVERCLOCK, cpu_clock / 100.0f);
+  const int speed = netplay ? 100 : tuning.game_speed;
+  Config::SetBase(Config::MAIN_EMULATION_SPEED, speed / 100.0f);
+  FramePacing::SetLockToDisplay(tuning.display_sync && speed == 100 && !netplay);
+}
+
+u32 CheatBits(const Tuning &tuning) {
+  return (tuning.cheat_boost ? COLORS_CHEAT_BOOST : 0) |
+         (tuning.cheat_rings ? COLORS_CHEAT_RINGS : 0) |
+         (tuning.cheat_invincible ? COLORS_CHEAT_INVINCIBLE : 0) |
+         (tuning.cheat_lives ? COLORS_CHEAT_LIVES : 0) |
+         (tuning.cheat_freeze_time ? COLORS_CHEAT_FREEZE_TIME : 0) |
+         (tuning.cheat_moon_jump ? COLORS_CHEAT_MOON_JUMP : 0) |
+         (tuning.cheat_unlock_stages ? COLORS_CHEAT_UNLOCK_STAGES : 0) |
+         (tuning.cheat_super_sonic ? COLORS_CHEAT_SUPER_SONIC : 0);
+}
+
 void ApplyStatsOverlay(bool show) {
   Config::SetBase(Config::GFX_SHOW_FPS, show);
   Config::SetBase(Config::GFX_SHOW_VPS, show);
@@ -913,6 +1023,9 @@ struct Runtime::Impl {
   Common::EventHook state_hook;
   Common::EventHook gamepad_hotplug_hook;
   GamepadInputState gamepad_state;
+  // The native module, opened a second time to reach its cheat switches.
+  Common::DynamicLibrary module;
+  std::atomic<u32> *cheats = nullptr;
   bool ui_initialized = false;
   bool controllers_initialized = false;
   bool booted = false;
@@ -920,6 +1033,8 @@ struct Runtime::Impl {
   RuntimeAutomationState automation_state;
   Common::EventHook present_hook;
   Common::EventHook cheat_hook;
+  Common::EventHook picture_hook;
+  bool network_game = false;
   bool automation_registered = false;
   std::jthread automation_thread;
   std::jthread input_sync_thread;
@@ -1023,6 +1138,10 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
   Config::SetBase(Config::MAIN_FULLSCREEN, impl->config.fullscreen);
   Config::SetBase(Config::GFX_VSYNC, impl->config.vsync);
   ApplyGraphicsSettings(impl->config.graphics);
+  ApplyPictureTuning(impl->config.tuning);
+  impl->network_game = s_boot_session_data != nullptr;
+  ApplyGameTuning(impl->config.tuning, impl->network_game);
+  impl->gamepad_state.tuning = impl->config.tuning;
   std::fprintf(stderr, "[video] graphics mods %s; custom textures %s\n",
                impl->config.graphics.graphics_mods ? "enabled" : "disabled",
                impl->config.graphics.custom_textures ? "enabled" : "disabled");
@@ -1121,10 +1240,15 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
     Config::SetBase(Config::MAIN_GFX_BACKEND, impl->config.graphics.backend);
   else if (impl->config.headless)
     Config::SetBase(Config::MAIN_GFX_BACKEND, std::string("Null"));
+#ifdef __APPLE__
+  // Spins for the last millisecond of every wait. Apple's timers are precise
+  // enough without, and frames are handed over well ahead of the display.
+  Config::SetBase(Config::MAIN_PRECISION_FRAME_TIMING, false);
+#endif
+  if (const char *frame_file = std::getenv("COLORS_FRAME_LOG"))
+    FramePacing::StartLog(frame_file);
   Config::SetBase(Config::GFX_CROP_TO_ASPECT_RATIO, true);
   Config::SetBase(Config::GFX_SHADER_CACHE, true);
-  Config::SetBase(Config::GFX_SHADER_COMPILATION_MODE,
-                  ShaderCompilationMode::AsynchronousUberShaders);
   Config::SetBase(Config::GFX_WAIT_FOR_SHADERS_BEFORE_STARTING, true);
   const std::vector<std::string> audio_backends =
       AudioCommon::GetSoundBackends();
@@ -1143,8 +1267,8 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
         preferred != preferred_backends.end() ? *preferred : BACKEND_NULLSOUND;
   }
   Config::SetBase(Config::MAIN_AUDIO_BACKEND, impl->config.audio.backend);
-  if (impl->config.audio.mute)
-    Config::SetBase(Config::MAIN_AUDIO_VOLUME, 0);
+  Config::SetBase(Config::MAIN_AUDIO_VOLUME,
+                  impl->config.audio.mute ? 0 : impl->config.tuning.volume);
   Config::SetBase(Config::MAIN_INPUT_BACKGROUND_INPUT,
                   impl->config.input.background_input);
 
@@ -1160,6 +1284,13 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
 #else
     setenv("STATICRECOMP_MODULE", module_path.c_str(), 1);
 #endif
+    if (impl->module.Open(module_path.c_str())) {
+      static_assert(sizeof(std::atomic<u32>) == sizeof(u32));
+      impl->cheats = static_cast<std::atomic<u32> *>(
+          impl->module.GetSymbolAddress("colors_cheats"));
+    }
+    if (impl->cheats && !s_boot_session_data)
+      impl->cheats->store(CheatBits(impl->config.tuning));
   }
   else if (impl->config.module.kind == ModuleSource::Kind::AttachedDescriptor)
   {
@@ -1180,11 +1311,12 @@ Runtime::~Runtime() {
   RequestStop();
   // Drop the per-field cheat write before the CPU thread/core goes away.
   m_impl->cheat_hook = {};
+  m_impl->picture_hook = {};
   StopAutomation();
   if (m_impl->booted) {
     Core::Stop(Core::System::GetInstance());
     Core::Shutdown(Core::System::GetInstance());
-  }
+    }
   if (m_impl->automation_registered) {
     for (int port = 0; port < 4; ++port)
     {
@@ -1275,6 +1407,27 @@ RuntimeRunResult Runtime::Run() {
     });
     std::fprintf(stderr, "[cheat] 60 fps Action Replay code enabled (SNCE8P)\n");
   }
+  // The game keeps the shape of its picture in one place. Its cameras and what it
+  // leaves out because it is not in view go by it, so without this things would be
+  // missing at the sides of a wide picture. Players of a network game may have
+  // different screens but need the same game.
+  if (m_impl->metadata.disc_id == "SNCE8P" && !m_impl->network_game) {
+    Core::System *system = &Core::System::GetInstance();
+    m_impl->picture_hook = GetVideoEvents().vi_end_field_event.Register([system] {
+      constexpr u32 PICTURE_SHAPE = 0x80814BB0;
+      const float wanted = VideoCommon::s_camera_aspect_ratio;
+      if (wanted <= 0)
+        return;
+      Core::CPUThreadGuard guard(*system);
+      if (!PowerPC::MMU::HostIsRAMAddress(guard, PICTURE_SHAPE))
+        return;
+      const u32 current = PowerPC::MMU::HostRead<u32>(guard, PICTURE_SHAPE);
+      const float shape = std::bit_cast<float>(current);
+      // Anything else means that the game has not set it up yet.
+      if (shape > 1 && shape < 10 && current != std::bit_cast<u32>(wanted))
+        PowerPC::MMU::HostWrite<u32>(guard, std::bit_cast<u32>(wanted), PICTURE_SHAPE);
+    });
+  }
   // The emu thread calls Pad::LoadConfig() while booting, which replaces every
   // pad expression (and clears the empty pads) after Create() seeded the SDL
   // bindings.  Wait for the boot configuration to be loaded, then apply the
@@ -1322,6 +1475,7 @@ RuntimeRunResult Runtime::Run() {
   }
   m_impl->platform->MainLoop();
   m_impl->cheat_hook = {};
+  m_impl->picture_hook = {};
   title_thread.request_stop();
   if (title_thread.joinable())
     title_thread.join();
@@ -1362,6 +1516,24 @@ void Runtime::UpdateGraphics(const GraphicsSettings &graphics, bool show_stats) 
   Core::QueueHostJob([graphics, show_stats](Core::System &) {
     ApplyGraphicsSettings(graphics);
     ApplyStatsOverlay(show_stats);
+  });
+}
+
+void Runtime::UpdateTuning(const Tuning &tuning) {
+  Core::QueueHostJob([this, tuning](Core::System &system) {
+    const bool netplay = NetPlay::IsNetPlayRunning();
+    ApplyPictureTuning(tuning);
+    ApplyGameTuning(tuning, netplay);
+    if (m_impl->cheats)
+      m_impl->cheats->store(netplay ? 0 : CheatBits(tuning));
+    Config::SetBase(Config::MAIN_AUDIO_VOLUME,
+                    m_impl->config.audio.mute ? 0 : tuning.volume);
+    AudioCommon::UpdateSoundStream(system);
+    {
+      const auto lock = ControllerEmu::EmulatedController::GetStateLock();
+      m_impl->gamepad_state.tuning = tuning;
+    }
+    ApplyAutomaticGamepadMappings(m_impl->gamepad_state);
   });
 }
 

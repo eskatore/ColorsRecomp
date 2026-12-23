@@ -764,7 +764,8 @@ if(MODERNGEKKO_ENABLE_DOLPHIN_RUNTIME)
         # tools/build_ios.sh turns this into a signed app bundle.
         add_executable(SonicColorsIOS
             ios/main.mm
-            tools/frontend_config.cpp)
+            tools/frontend_config.cpp
+            tools/settings_table.cpp)
         set_source_files_properties(ios/main.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         set_target_properties(SonicColorsIOS PROPERTIES
             OUTPUT_NAME SonicColors
@@ -782,6 +783,7 @@ if(MODERNGEKKO_ENABLE_DOLPHIN_RUNTIME)
         tools/netplay_compatibility.cpp
         tools/netplay_session.cpp
         tools/frontend_config.cpp
+        tools/settings_table.cpp
         tools/dol_patch.cpp
         vendor/dolphin/Externals/imgui/imgui/backends/imgui_impl_sdl3.cpp
         vendor/dolphin/Externals/imgui/imgui/backends/imgui_impl_sdlrenderer3.cpp)
@@ -879,7 +881,9 @@ if(MODERNGEKKO_ENABLE_DOLPHIN_RUNTIME)
 
     add_executable(moderngekko-launcher
         tools/moderngekko_launcher.cpp
+        tools/launcher_settings.cpp
         tools/frontend_config.cpp
+        tools/settings_table.cpp
         tools/dol_patch.cpp
         vendor/dolphin/Externals/imgui/imgui/backends/imgui_impl_sdl3.cpp
         vendor/dolphin/Externals/imgui/imgui/backends/imgui_impl_sdlrenderer3.cpp)
@@ -1029,11 +1033,22 @@ if(BUILD_TESTING)
 
     add_executable(moderngekko_frontend_config_test
         tests/frontend_config_test.cpp
-        tools/frontend_config.cpp)
+        tools/frontend_config.cpp
+        tools/settings_table.cpp)
     target_include_directories(moderngekko_frontend_config_test PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/tools")
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include")
     target_compile_features(moderngekko_frontend_config_test PRIVATE cxx_std_23)
     add_test(NAME moderngekko.frontend_config COMMAND moderngekko_frontend_config_test)
+
+    add_executable(moderngekko_settings_table_test
+        tests/settings_table_test.cpp
+        tools/settings_table.cpp)
+    target_include_directories(moderngekko_settings_table_test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_compile_features(moderngekko_settings_table_test PRIVATE cxx_std_23)
+    add_test(NAME moderngekko.settings_table COMMAND moderngekko_settings_table_test)
 
     # Header-only, so the test needs no companion translation unit. The shared
     # layout header lives in the runtime's Core/ directory; skip the test while
@@ -1073,9 +1088,11 @@ if(BUILD_TESTING)
 
     add_executable(moderngekko_frontend_config_gamecube_test
         tests/frontend_config_test.cpp
-        tools/frontend_config.cpp)
+        tools/frontend_config.cpp
+        tools/settings_table.cpp)
     target_include_directories(moderngekko_frontend_config_gamecube_test PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/tools")
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include")
     target_compile_features(moderngekko_frontend_config_gamecube_test PRIVATE cxx_std_23)
     target_compile_definitions(moderngekko_frontend_config_gamecube_test PRIVATE
         MODERNGEKKO_GAMECUBE_CONTROLLERS=1)

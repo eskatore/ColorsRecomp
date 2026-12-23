@@ -3,7 +3,9 @@
 #include "Core/Core.h"
 #include "Core/System.h"
 #include "DolphinNoGUI/Platform.h"
+#include "InputCommon/ControllerInterface/ControllerInterface.h"
 #include "InputCommon/ControllerInterface/Touch/InputOverrider.h"
+#include "VideoCommon/FramePacing.h"
 #include "VideoCommon/PerformanceMetrics.h"
 #include "VideoCommon/Present.h"
 
@@ -12,7 +14,10 @@
 #include <cstdio>
 #include <ctime>
 #include <future>
+#include <map>
+#include <string>
 #include <thread>
+#include <vector>
 
 #include <mach/mach.h>
 
@@ -45,14 +50,39 @@ void LogPerformance() {
   const double load = seconds > 0 ? (cpu - last_cpu) * 100.0 / CLOCKS_PER_SEC / seconds : 0;
   last_cpu = cpu;
   last_time = time;
+  const FramePacing::Summary pacing = FramePacing::TakeSummary();
   std::fprintf(stderr,
-               "[perf] state %d, %.1f fps, speed %.0f%%, possible %.0f%%, cpu %.0f%%, memory %.0f MB, "
+               "[perf] state %d, %.1f fps, late %d, dropped %d, longest %.0f ms, speed %.0f%%, possible %.0f%%, cpu %.0f%%, memory %.0f MB, "
                "thermal %d, screen %dx%d\n",
                static_cast<int>(Core::GetState(Core::System::GetInstance())),
-               metrics.GetFPS(), metrics.GetSpeed() * 100,
+               metrics.GetFPS(), pacing.late, pacing.dropped, pacing.worst * 1000,
+               metrics.GetSpeed() * 100,
                metrics.GetMaxSpeed() * 100, load, MemoryInMegabytes(), s_thermal_state.load(),
                presenter ? presenter->GetBackbufferWidth() : 0,
                presenter ? presenter->GetBackbufferHeight() : 0);
+}
+
+// Names connected controllers and every button or direction when it is pressed,
+// for checking what a controller really sends.
+void LogInputs() {
+  static std::map<std::string, std::vector<bool>> pressed;
+  for (const auto &device : g_controller_interface.GetAllDevices()) {
+    const std::string name = device->GetQualifiedName();
+    if (!name.starts_with("SDL/"))
+      continue;
+    const auto &inputs = device->Inputs();
+    auto [entry, added] = pressed.try_emplace(name, inputs.size());
+    if (added)
+      std::fprintf(stderr, "[controller] %s, %zu inputs, %zu outputs\n", name.c_str(),
+                   inputs.size(), device->Outputs().size());
+    entry->second.resize(inputs.size());
+    for (size_t i = 0; i < inputs.size(); ++i) {
+      const bool down = inputs[i]->GetState() > 0.6;
+      if (down && !entry->second[i])
+        std::fprintf(stderr, "[controller] pressed %s\n", inputs[i]->GetName().c_str());
+      entry->second[i] = down;
+    }
+  }
 }
 
 // UIKit owns the window and the event loop, so this only carries the drawing
@@ -67,6 +97,8 @@ public:
         LogPerformance();
         next_log += std::chrono::seconds(5);
       }
+      if (s_log_performance)
+        LogInputs();
       UpdateRunningFlag();
       Core::HostDispatchJobs(Core::System::GetInstance());
       std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -118,7 +150,11 @@ ciface::Touch::ControlID ToControlID(Control control) {
 }
 } // namespace
 
-void SetLogPerformance(bool enabled) { s_log_performance = enabled; }
+void SetLogPerformance(bool enabled, const char *frame_file) {
+  s_log_performance = enabled;
+  if (enabled && frame_file)
+    FramePacing::StartLog(frame_file);
+}
 
 void SetThermalState(int state) { s_thermal_state = state; }
 

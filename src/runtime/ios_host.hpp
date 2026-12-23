@@ -27,7 +27,8 @@ void ReleaseControl(Control control);
 void SetPaused(bool paused, bool wait);
 
 // Writes frame rate and speed to stderr every five seconds.
-void SetLogPerformance(bool enabled);
+// FRAME_FILE gets one line per picture shown; it may be null.
+void SetLogPerformance(bool enabled, const char *frame_file);
 // Value of NSProcessInfoThermalState, for the performance log.
 void SetThermalState(int state);
 

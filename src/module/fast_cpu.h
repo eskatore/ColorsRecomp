@@ -22,6 +22,19 @@
 #include <string.h>
 
 // ---------------------------------------------------------------------------
+// Cheats
+// ---------------------------------------------------------------------------
+
+extern u32 colors_cheats;
+void colors_run_cheat(CPUState* ctx, u32 address) __attribute__((cold));
+
+#define DOLRECOMP_HOOK(ctx, address)                                           \
+    do {                                                                       \
+        if (__builtin_expect(colors_cheats != 0, 0))                           \
+            colors_run_cheat((ctx), (address));                                \
+    } while (0)
+
+// ---------------------------------------------------------------------------
 // Direct chunk-to-chunk jumps
 // ---------------------------------------------------------------------------
 

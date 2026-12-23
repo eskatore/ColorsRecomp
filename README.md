@@ -13,6 +13,8 @@ Sonic Colors Recompiled is a project that aims to port the original **Sonic Colo
 - **Graphics Mods and Custom Texture Loading**
 - **Dynamic Input Textures (controller button prompts)**
 - **Anti-Aliasing (MSAA and supersampled AA)**
+- **Native macOS and iPhone/iPad apps for Apple Silicon**
+- **Settings for picture, textures, performance, sound, controller mapping and cheats**
 
 
 ## Graphics Mods, Textures and Input Prompts
@@ -53,6 +55,33 @@ Anti-aliasing is set with `anti_aliasing` under `[Video]` (`None`,
 dropdown, or `--anti-aliasing <mode>`. `MSAAxN` uses multisampling and
 `SSAAxN` uses supersampling at Nx.
 
+## Settings
+
+Open the settings with **⌘,** in the running game on a Mac, in the launcher, or
+with the gear button on the iPhone. They are stored in `config.ini`:
+
+| Section | What it holds |
+| --- | --- |
+| Picture | resolution, picture format, anti-aliasing, scaling, brightness, contrast, saturation |
+| Textures | texture pack, compression, preloading, texture size, filtering |
+| Performance | shader compilation, display sync, CPU clock, texture checks, exact effects |
+| Sound | volume |
+| Controller | mapping of every button and stick direction, dead zone, vibration |
+| Cheats | boost, rings, lives, invincibility, time, moon jump, all stages, Super Sonic, game speed |
+
+`aspect_ratio=Fill` shows more of the level on a wide screen. Every camera is
+drawn with the exact shape of the picture, so nothing is stretched, and the game
+is told about it too, so objects appear at the real edge of the picture.
+
+The default controller mapping matches the button prompts of the game's
+GameCube mode: jump on A, boost on X, crouch and slide on B, Wisps and Super
+Sonic on Y. Connect controllers such as the MCON over Bluetooth first.
+
+For Super Sonic, turn on the cheat, set SUPER SONIC to ON in the game's own
+options (the satellite on the world map), collect 50 rings in a stage and press
+Y. Cheats are off in network games. They are based on codes by
+[Thomas83Lin](https://wiird.gamehacking.org/forum/index.php?topic=7122.0).
+
 ## Building
 
 **NOTE 1:** To correctly build the project you need to get your original copy of Sonic Colors (SNCE8P) and extract its content into the `game` directory.
@@ -90,9 +119,12 @@ The `recompiled/` tree is generated output and is not tracked by Git. Recreate i
 cd vendor/dolphin/DolRecomp
 cmake -S . -B build
 cmake --build build
-build/dolrecomp ../../../game/sys/main.dol SNCE8P ../../../recompiled
+build/dolrecomp --cpu broadway --hooks ../../../src/module/hooks.txt ../../../game/sys/main.dol SNCE8P ../../../recompiled
 cd ../../..
 ```
+
+`src/module/hooks.txt` lists the places in the game where the project's own code
+(cheats, the picture format) is called. Recreate `recompiled/` after changing it.
 
 The build expects `recompiled/generated/generated.h`, `generated_smc.txt` and `chunks/*.c`.
 
@@ -133,6 +165,39 @@ Environment overrides for the runner script:
 | `MODERNGEKKO_USER` | `build/ColorsRecomp-user` | ColorsRecomp user directory |
 | `MODERNGEKKO_MODULE` | auto | Explicit `g*_recomp.so` path |
 | `MODERNGEKKO_EXTRA` | empty | Extra runner arguments |
+
+### macOS app
+Build as in step 3 with `build-mac` as the build directory, then:
+
+```
+tools/package_mac.sh --copy-game --textures DIR
+```
+
+`--copy-game` and `--textures` are only needed the first time. This creates `dist/Sonic Colors.app`. Its data is in `~/.local/share/ColorsRecomp`:
+the extracted game in `Game`, textures in `Load/Textures/SNCE8P`, and `config.ini`.
+
+### iPhone and iPad app
+Needs Xcode, an Apple developer team and the macOS build above:
+
+```
+tools/build_ios.sh --team TEAMID --install DEVICE --copy-game --textures DIR
+```
+
+`--copy-game` and `--textures` are only needed the first time. The app needs no
+just-in-time compilation, because the game code is compiled ahead of time.
+
+### Profile
+`src/module/SNCE8P.profdata` tells the compiler which game code runs often.
+`tools/record_profile.sh` records it again while you play.
+
+### Shader list
+The first time an effect appears, its shader has to be compiled, which can cost a
+few frames. The game remembers every effect in `Cache/SNCE8P.uidcache` in its data
+folder (`Documents/user` on the iPhone) and compiles them all at the next start.
+The list works on every device. If you have played the game in Dolphin, you can
+copy the file of the same name from Dolphin's `Cache` folder, so that even the
+first visit to a stage is smooth. The list must come from a Dolphin version that
+uses the same format; otherwise it is ignored and started again.
 
 ### Batched dispatch
 

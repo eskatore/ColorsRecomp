@@ -1,5 +1,7 @@
 #include "frontend_config.hpp"
 
+#include "settings_table.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -297,6 +299,11 @@ ConfigResult LoadConfig(const fs::path &user_directory,
                       "netplay buffer must be auto or a value from 1 to 20"};
       }
       config.netplay_buffer = value;
+    } else {
+      // A bad value only resets that one setting, not the whole file.
+      std::string problem;
+      if (ReadSetting(&config.tuning, key, raw_value, &problem) && !problem.empty())
+        std::fprintf(stderr, "[config] ignored: %s\n", problem.c_str());
     }
   }
 
@@ -396,7 +403,8 @@ bool SaveConfig(const fs::path &user_directory, const ConfigResult &config,
     }
     file << "controller" << i + 1 << '=' << config.controllers[i] << '\n';
   }
-  file << "\n[Debug]\n"
+  file << WriteSettings(config.tuning)
+       << "\n[Debug]\n"
        << "show_stats=" << (config.show_stats ? "true" : "false") << '\n'
        << "show_fps_in_title=" << (config.show_fps_in_title ? "true" : "false") << '\n'
        << "\n[Netplay]\n"
@@ -507,10 +515,10 @@ bool GenerateControllerConfig(const fs::path &user_directory,
       continue;
     output << "Device = " << controllers[i] << '\n'
            << "Buttons/A = `Button A`\n"
-              "Buttons/B = `Button B`\n"
-              "Buttons/X = `Button X`\n"
-              "Buttons/Y = `Button Y`\n"
-              "Buttons/Z = `Shoulder R`\n"
+              "Buttons/B = `Button X`\n"
+              "Buttons/X = `Button B`\n"
+              "Buttons/Y = `Shoulder L`\n"
+              "Buttons/Z = `Button Y`\n"
               "Buttons/Start = Start\n"
               "Main Stick/Up = `Left Y+`\n"
               "Main Stick/Down = `Left Y-`\n"

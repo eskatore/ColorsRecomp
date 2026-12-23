@@ -312,22 +312,31 @@ int RunMain(int argc, char **argv) {
     std::cerr << "invalid config.ini: " << frontend_config.error << '\n';
     return 2;
   }
-  config.graphics.internal_resolution_scale = frontend_config.resolution_scale;
+  // The parts of config.ini that the game also picks up while it runs.
+  const auto apply_live_settings =
+      [cli_graphics_mods, cli_custom_textures, cli_anti_aliasing](
+          const moderngekko::frontend::ConfigResult &settings,
+          moderngekko::RuntimeConfig *target) {
+        moderngekko::GraphicsSettings &graphics = target->graphics;
+        graphics.internal_resolution_scale = settings.resolution_scale;
+        graphics.aspect_ratio = settings.aspect_ratio;
+        graphics.anisotropic_filtering = settings.anisotropic_filtering;
+        graphics.graphics_mods =
+            cli_graphics_mods.value_or(settings.graphics_mods);
+        graphics.custom_textures =
+            cli_custom_textures.value_or(settings.custom_textures);
+        graphics.anti_aliasing =
+            cli_anti_aliasing.value_or(settings.anti_aliasing);
+        target->show_stats = settings.show_stats;
+        target->tuning = settings.tuning;
+      };
+  apply_live_settings(frontend_config, &config);
   if (config.graphics.backend.empty())
     config.graphics.backend = frontend_config.graphics_backend;
   config.fullscreen = frontend_config.fullscreen;
   config.vsync = frontend_config.vsync;
-  config.graphics.aspect_ratio = frontend_config.aspect_ratio;
-  config.graphics.anisotropic_filtering = frontend_config.anisotropic_filtering;
   config.show_fps_in_title = frontend_config.show_fps_in_title;
   config.enable_60fps = frontend_config.enable_60fps;
-  config.show_stats = frontend_config.show_stats;
-  config.graphics.graphics_mods =
-      cli_graphics_mods.value_or(frontend_config.graphics_mods);
-  config.graphics.custom_textures =
-      cli_custom_textures.value_or(frontend_config.custom_textures);
-  config.graphics.anti_aliasing =
-      cli_anti_aliasing.value_or(frontend_config.anti_aliasing);
   if (use_default_mods) {
     config.mod_directories.push_back(executable_directory / "Mods");
     config.mod_directories.push_back(config.user_directory / "Mods");
@@ -472,8 +481,29 @@ int RunMain(int argc, char **argv) {
 
   std::signal(SIGINT, HandleStopSignal);
   std::signal(SIGTERM, HandleStopSignal);
-  std::jthread signal_watcher([&](std::stop_token stop_token) {
-    while (!stop_token.stop_requested()) {
+  std::jthread watcher([&](std::stop_token stop_token) {
+    const std::filesystem::path config_file =
+        created.runtime->GetConfig().user_directory / "config.ini";
+    const auto last_change = [&] {
+      std::error_code error;
+      return std::filesystem::last_write_time(config_file, error);
+    };
+    auto applied_change = last_change();
+    for (int tick = 0; !stop_token.stop_requested(); ++tick) {
+      if (tick % 10 == 9) {
+        // The launcher can change settings while the game runs.
+        if (const auto change = last_change(); change != applied_change) {
+          applied_change = change;
+          const auto settings = moderngekko::frontend::LoadConfig(
+              created.runtime->GetConfig().user_directory, false);
+          if (settings) {
+            moderngekko::RuntimeConfig live = created.runtime->GetConfig();
+            apply_live_settings(settings, &live);
+            created.runtime->UpdateGraphics(live.graphics, live.show_stats);
+            created.runtime->UpdateTuning(live.tuning);
+          }
+        }
+      }
       if (s_stop_requested) {
         s_stop_requested = 0;
         created.runtime->RequestStop();
@@ -483,7 +513,7 @@ int RunMain(int argc, char **argv) {
     }
   });
   const moderngekko::RuntimeRunResult result = created.runtime->Run();
-  signal_watcher.request_stop();
+  watcher.request_stop();
   if (result.error) {
     std::cerr << "runtime failed: " << result.error->message << '\n';
     return 1;
