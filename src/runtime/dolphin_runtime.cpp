@@ -35,6 +35,7 @@
 #include "InputCommon/ControllerInterface/Touch/InputOverrider.h"
 #include "InputCommon/InputConfig.h"
 #include "UICommon/UICommon.h"
+#include "VideoCommon/AdaptiveResolution.h"
 #include "VideoCommon/FramePacing.h"
 #include "VideoCommon/FrameDumper.h"
 #include "VideoCommon/PerformanceMetrics.h"
@@ -976,6 +977,8 @@ void ApplyPictureTuning(const Tuning &tuning) {
   Config::SetBase(Config::GFX_HIRES_TEXTURE_COMPRESSION, tuning.compress_textures);
   Config::SetBase(Config::GFX_CACHE_HIRES_TEXTURES, tuning.preload_textures);
 
+  VideoCommon::g_adaptive_resolution.SetEnabled(tuning.adaptive_resolution);
+
   Config::SetBase(Config::GFX_SHADER_COMPILATION_MODE,
                   pick(tuning.shader_mode, ShaderCompilationMode::AsynchronousUberShaders,
                        {{"Skip", ShaderCompilationMode::AsynchronousSkipRendering},
@@ -1319,7 +1322,7 @@ Runtime::~Runtime() {
   m_impl->picture_hook = {};
   m_impl->logo_hook = {};
   s_shows_first_logo = false;
-  VideoCommon::s_game_2d_width = 0;
+  VideoCommon::s_layer_aspect_ratio = 0;
   StopAutomation();
   if (m_impl->booted) {
     Core::Stop(Core::System::GetInstance());
@@ -1476,10 +1479,17 @@ RuntimeRunResult Runtime::Run() {
       // going by the size of this layer, which it only works out while starting.
       if (PowerPC::MMU::HostRead<u32>(guard, LAYER_SIZE + 4) != std::bit_cast<u32>(LAYER_HEIGHT))
         return;
-      const u32 width = std::bit_cast<u32>(LAYER_HEIGHT * wanted);
-      if (PowerPC::MMU::HostRead<u32>(guard, LAYER_SIZE) != width)
-        PowerPC::MMU::HostWrite<u32>(guard, width, LAYER_SIZE);
-      VideoCommon::s_game_2d_width = std::min(1.0f, 16.0f / 9.0f / wanted);
+      // When it changes, everything on the layer starts over and parts of it never come
+      // back. That does no harm between two scenes, until then the renderer makes up for
+      // the difference.
+      float width = std::bit_cast<float>(PowerPC::MMU::HostRead<u32>(guard, LAYER_SIZE));
+      if (width != LAYER_HEIGHT * wanted &&
+          (VideoCommon::s_black_pictures >= 3 || !(width > 100 && width < 5000))) {
+        width = LAYER_HEIGHT * wanted;
+        PowerPC::MMU::HostWrite<u32>(guard, std::bit_cast<u32>(width), LAYER_SIZE);
+        std::fprintf(stderr, "[video] menus and display laid out for %.2f:1\n", wanted);
+      }
+      VideoCommon::s_layer_aspect_ratio = width / LAYER_HEIGHT;
     });
   }
   // The emu thread calls Pad::LoadConfig() while booting, which replaces every
@@ -1531,7 +1541,7 @@ RuntimeRunResult Runtime::Run() {
   m_impl->cheat_hook = {};
   m_impl->picture_hook = {};
   m_impl->logo_hook = {};
-  VideoCommon::s_game_2d_width = 0;
+  VideoCommon::s_layer_aspect_ratio = 0;
   title_thread.request_stop();
   if (title_thread.joinable())
     title_thread.join();
@@ -1570,6 +1580,8 @@ std::optional<RuntimeError> Runtime::Resume() {
 
 void Runtime::UpdateGraphics(const GraphicsSettings &graphics, bool show_stats) {
   Core::QueueHostJob([graphics, show_stats](Core::System &) {
+    // Everyone who listens for changes stops the game for a moment, once is enough.
+    const Config::ConfigChangeCallbackGuard guard;
     ApplyGraphicsSettings(graphics);
     ApplyStatsOverlay(show_stats);
   });
@@ -1578,6 +1590,7 @@ void Runtime::UpdateGraphics(const GraphicsSettings &graphics, bool show_stats) 
 void Runtime::UpdateTuning(const Tuning &tuning) {
   Core::QueueHostJob([this, tuning](Core::System &system) {
     const bool netplay = NetPlay::IsNetPlayRunning();
+    const Config::ConfigChangeCallbackGuard guard;
     ApplyPictureTuning(tuning);
     ApplyGameTuning(tuning, netplay);
     if (m_impl->cheats)

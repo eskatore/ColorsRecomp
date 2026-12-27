@@ -32,5 +32,8 @@ void SetLogPerformance(bool enabled, const char *frame_file);
 // Value of NSProcessInfoThermalState, for the performance log.
 void SetThermalState(int state);
 
+// The number of pixels on the screen, for a first guess at what the GPU can do.
+void SetScreenPixels(double pixels);
+
 std::unique_ptr<Platform> CreatePlatform();
 } // namespace moderngekko::ios

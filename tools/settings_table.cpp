@@ -61,6 +61,10 @@ constexpr Setting kSettings[] = {
       "Aus spart Speicher, Texturen können dann verspätet erscheinen."},
      &Tuning::preload_textures, {}},
 
+    {Section::Performance, "adaptive_resolution", {"Always keep the speed", "Tempo immer halten"},
+     {"Lowers the resolution for a moment when the settings are too much for the device.",
+      "Senkt kurz die Auflösung, wenn die Einstellungen dem Gerät zu viel werden."},
+     &Tuning::adaptive_resolution, {}},
     {Section::Performance, "display_sync", {"Match the display", "Ans Display anpassen"},
      {"Runs the game 0.1% faster so that every picture stays on screen equally long.",
       "Lässt das Spiel 0,1 % schneller laufen, damit jedes Bild gleich lange steht."},

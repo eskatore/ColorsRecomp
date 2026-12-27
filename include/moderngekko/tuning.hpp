@@ -55,6 +55,7 @@ struct Tuning
   bool preload_textures = true;
 
   // Performance
+  bool adaptive_resolution = true;
   std::string shader_mode = "Smooth";  // Smooth, Skip, Wait
   std::string texture_checks = "Fast";  // Fast, Medium, Exact
   bool exact_effects = false;

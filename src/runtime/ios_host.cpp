@@ -5,6 +5,7 @@
 #include "DolphinNoGUI/Platform.h"
 #include "InputCommon/ControllerInterface/ControllerInterface.h"
 #include "InputCommon/ControllerInterface/Touch/InputOverrider.h"
+#include "VideoCommon/AdaptiveResolution.h"
 #include "VideoCommon/FramePacing.h"
 #include "VideoCommon/PerformanceMetrics.h"
 #include "VideoCommon/Present.h"
@@ -51,15 +52,17 @@ void LogPerformance() {
   last_cpu = cpu;
   last_time = time;
   const FramePacing::Summary pacing = FramePacing::TakeSummary();
+  const auto gpu = VideoCommon::g_adaptive_resolution.TakeLoad();
   std::fprintf(stderr,
                "[perf] state %d, %.1f fps, late %d, dropped %d, longest %.0f ms, speed %.0f%%, possible %.0f%%, cpu %.0f%%, memory %.0f MB, "
-               "thermal %d, screen %dx%d\n",
+               "thermal %d, screen %dx%d, gpu %.0f%% at most %.0f%%, scale %.0f%%\n",
                static_cast<int>(Core::GetState(Core::System::GetInstance())),
                metrics.GetFPS(), pacing.late, pacing.dropped, pacing.worst * 1000,
                metrics.GetSpeed() * 100,
                metrics.GetMaxSpeed() * 100, load, MemoryInMegabytes(), s_thermal_state.load(),
                presenter ? presenter->GetBackbufferWidth() : 0,
-               presenter ? presenter->GetBackbufferHeight() : 0);
+               presenter ? presenter->GetBackbufferHeight() : 0, gpu.average * 100, gpu.most * 100,
+               gpu.factor * 100);
 }
 
 // Names connected controllers and every button or direction when it is pressed,
@@ -157,6 +160,12 @@ void SetLogPerformance(bool enabled, const char *frame_file) {
 }
 
 void SetThermalState(int state) { s_thermal_state = state; }
+
+void SetScreenPixels(double pixels) {
+  // Measured with an iPhone 18 Pro Max, which is good for about three times its screen.
+  // Others have less to draw, too. The rest is found out while playing.
+  VideoCommon::g_adaptive_resolution.SetExpectedCapacity(pixels * 2.4);
+}
 
 void SetMetalLayer(void *layer) { s_layer = layer; }
 

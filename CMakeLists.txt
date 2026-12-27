@@ -1050,6 +1050,15 @@ if(BUILD_TESTING)
     target_compile_features(moderngekko_settings_table_test PRIVATE cxx_std_23)
     add_test(NAME moderngekko.settings_table COMMAND moderngekko_settings_table_test)
 
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vendor/dolphin/Source/Core/VideoCommon/AdaptiveResolution.h")
+        add_executable(moderngekko_adaptive_resolution_test
+            tests/adaptive_resolution_test.cpp)
+        target_include_directories(moderngekko_adaptive_resolution_test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/vendor/dolphin/Source/Core")
+        target_compile_features(moderngekko_adaptive_resolution_test PRIVATE cxx_std_23)
+        add_test(NAME moderngekko.adaptive_resolution COMMAND moderngekko_adaptive_resolution_test)
+    endif()
+
     # Header-only, so the test needs no companion translation unit. The shared
     # layout header lives in the runtime's Core/ directory; skip the test while
     # a vendored checkout does not provide it instead of failing every build of

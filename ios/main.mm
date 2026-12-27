@@ -15,6 +15,8 @@
 #include "settings_table.hpp"
 
 #include <array>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <string>
@@ -134,6 +136,32 @@ static void LoadSettings() {
   g_touch.all = [defaults boolForKey:@"touchAll"];
 }
 
+static void ApplySettings() {
+  if (g_runtime) {
+    g_runtime->UpdateGraphics(MakeGraphicsSettings(), g_settings.show_stats);
+    g_runtime->UpdateTuning(g_settings.tuning);
+  }
+}
+
+// Changes settings as in the menu, but only until the app ends. LINES are as in config.ini.
+static void ChangeSettingsForTest(NSArray<NSString *> *lines) {
+  const std::filesystem::path directory =
+      std::filesystem::path(NSTemporaryDirectory().UTF8String) / "test-settings";
+  std::error_code ignored;
+  std::filesystem::create_directories(directory, ignored);
+  std::string error;
+  if (!fe::SaveConfig(directory, g_settings, &error))
+    return;
+  std::ofstream(directory / "config.ini", std::ios::app)
+      << '\n' << [lines componentsJoinedByString:@"\n"].UTF8String << '\n';
+  fe::ConfigResult changed = fe::LoadConfig(directory, false);
+  if (changed.error.empty())
+    g_settings = std::move(changed);
+  else
+    NSLog(@"unknown setting: %s", changed.error.c_str());
+  ApplySettings();
+}
+
 static void SaveSettings() {
   std::string error;
   if (!fe::SaveConfig(DocumentsPath("user"), g_settings, &error))
@@ -144,10 +172,7 @@ static void SaveSettings() {
   [defaults setBool:g_touch.haptics forKey:@"touchHaptics"];
   [defaults setBool:g_touch.always forKey:@"touchAlways"];
   [defaults setBool:g_touch.all forKey:@"touchAll"];
-  if (g_runtime) {
-    g_runtime->UpdateGraphics(MakeGraphicsSettings(), g_settings.show_stats);
-    g_runtime->UpdateTuning(g_settings.tuning);
-  }
+  ApplySettings();
 }
 
 // ---------------------------------------------------------------------------
@@ -905,6 +930,10 @@ static constexpr CGFloat kStickRadius = 58;
   TouchControls *_controls;
   UIButton *_menu;
   BOOL _menuOpen;
+  CADisplayLink *_steadyDisplay;
+}
+
+- (void)keepDisplaySteady {
 }
 
 - (void)loadView {
@@ -968,12 +997,19 @@ static constexpr CGFloat kStickRadius = 58;
 }
 
 - (void)startGame {
+  // Without this, screens with a variable rate drop to 48 Hz for a moment every now and then.
+  _steadyDisplay = [CADisplayLink displayLinkWithTarget:self selector:@selector(keepDisplaySteady)];
+  _steadyDisplay.preferredFrameRateRange = CAFrameRateRangeMake(60, 60, 60);
+  [_steadyDisplay addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+
   UIApplication.sharedApplication.idleTimerDisabled = YES;
   host::SetMetalLayer((__bridge void *)self.view.layer);
   NSArray<NSString *> *arguments = NSProcessInfo.processInfo.arguments;
   host::SetLogPerformance([arguments containsObject:@"--log-performance"],
                           DocumentsPath("frames.csv").c_str());
   host::SetThermalState(static_cast<int>(NSProcessInfo.processInfo.thermalState));
+  const CGSize screen = UIScreen.mainScreen.nativeBounds.size;
+  host::SetScreenPixels(screen.width * screen.height);
   [NSNotificationCenter.defaultCenter
       addObserverForName:NSProcessInfoThermalStateDidChangeNotification
                   object:nil
@@ -1026,6 +1062,27 @@ static constexpr CGFloat kStickRadius = 58;
                      dispatch_get_main_queue(), ^{ host::SetControl(control, 1); });
       dispatch_after(dispatch_time(DISPATCH_TIME_NOW, int64_t((start + hold) * NSEC_PER_SEC)),
                      dispatch_get_main_queue(), ^{ host::ReleaseControl(control); });
+    }
+  }
+
+  // For measuring what a change of settings costs: --change SECOND:KEY=VALUE[;KEY=VALUE],...
+  const NSUInteger change = [arguments indexOfObject:@"--change"];
+  if (change != NSNotFound && change + 1 < arguments.count) {
+    for (NSString *entry in [arguments[change + 1] componentsSeparatedByString:@","]) {
+      const NSRange colon = [entry rangeOfString:@":"];
+      const double start = entry.doubleValue;
+      if (colon.location == NSNotFound || start <= 0)
+        continue;
+      NSArray<NSString *> *lines =
+          [[entry substringFromIndex:colon.location + 1] componentsSeparatedByString:@";"];
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, int64_t(start * NSEC_PER_SEC)),
+                     dispatch_get_main_queue(), ^{
+        host::SetPaused(true, false);
+        ChangeSettingsForTest(lines);
+        std::fprintf(stderr, "[test] changed %s\n", entry.UTF8String);
+      });
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, int64_t((start + 0.7) * NSEC_PER_SEC)),
+                     dispatch_get_main_queue(), ^{ host::SetPaused(false, false); });
     }
   }
 
