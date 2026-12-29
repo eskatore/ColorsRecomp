@@ -228,6 +228,14 @@ if(NOT COLORS_RUNTIME_ONLY)
             CMAKE_NINJA_FORCE_RESPONSE_FILE=1)
     endif()
 
+    # Only the runner (and the tiny module inspector) are needed.  The default
+    # `all` target would also build the launcher, the port tool and DolRecomp.
+    # The Mac app starts with the launcher.
+    set(COLORS_RUNTIME_TARGETS ColorsRecomp moderngekko-module-info)
+    if(APPLE)
+        list(APPEND COLORS_RUNTIME_TARGETS moderngekko-launcher)
+    endif()
+
     ExternalProject_Add(colors_moderngekko
         SOURCE_DIR "${CMAKE_SOURCE_DIR}"
         BINARY_DIR "${COLORS_RUNTIME_BUILD_DIR}"
@@ -235,14 +243,11 @@ if(NOT COLORS_RUNTIME_ONLY)
             ${COLORS_INNER_ENV}
             "${CMAKE_COMMAND}" -S "${CMAKE_SOURCE_DIR}" -B "${COLORS_RUNTIME_BUILD_DIR}"
             -G "${COLORS_INNER_GENERATOR}" ${COLORS_RUNTIME_CMAKE_ARGS}
-        # Only the runner (and the tiny module inspector) are needed.  The
-        # default `all` target would also build the launcher, the port tool and
-        # DolRecomp.
         BUILD_COMMAND
             ${COLORS_INNER_ENV}
             "${CMAKE_COMMAND}" --build "${COLORS_RUNTIME_BUILD_DIR}"
             --parallel "${COLORS_RUNTIME_JOBS}"
-            --target ColorsRecomp moderngekko-module-info
+            --target ${COLORS_RUNTIME_TARGETS}
         INSTALL_COMMAND ""
         UPDATE_COMMAND ""
         BUILD_BYPRODUCTS "${COLORS_RUNNER}"
