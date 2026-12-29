@@ -655,8 +655,6 @@ int main(int argc, char** argv)
   ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
   ImGui_ImplSDLRenderer3_Init(renderer);
 
-  std::vector<fs::path> images = FindDiscImages();
-  std::optional<fs::path> selected_image = images.empty() ? std::nullopt : std::optional(images[0]);
   fs::path current_game = ReadDefaultGame(user_directory, release_directory);
   bool current_dol_changed = false;
   std::string current_dol_error;
@@ -667,6 +665,15 @@ int main(int argc, char** argv)
           moderngekko::GameInspectResult{{}, current_dol_error};
   if (current_metadata && !RequiredGameError(*current_metadata.metadata).empty())
     current_metadata = {{}, RequiredGameError(*current_metadata.metadata)};
+  // Looking through the documents folder makes macOS ask for permission, and the
+  // launcher stands still until it is given. Only a missing game needs it.
+  std::optional<fs::path> selected_image;
+  if (!current_metadata)
+  {
+    const std::vector<fs::path> images = FindDiscImages();
+    if (!images.empty())
+      selected_image = images[0];
+  }
   std::array<char, 31> netplay_nickname{};
   std::array<char, 256> netplay_address{};
   std::snprintf(netplay_nickname.data(), netplay_nickname.size(), "%s",
