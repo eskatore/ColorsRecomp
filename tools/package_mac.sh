@@ -30,7 +30,7 @@ module=build-mac/module-build/gSNCE8P_recomp.dylib
 app="dist/Colors Recompiled.app"
 user="${XDG_DATA_HOME:-$HOME/.local/share}/ColorsRecomp"
 for file in "$build/ModernGekko" "$build/ColorsRecomp" "$module"; do
-    [ -f "$file" ] || { echo "$file is missing: build the Mac version first"; exit 1; }
+    [ -f "$file" ] || { echo "$file is missing: run tools/build_mac.sh first"; exit 1; }
     if otool -L "$file" | grep -qE '/opt/homebrew|/usr/local'; then
         echo "$file depends on Homebrew and would not start elsewhere"; exit 1
     fi

@@ -32,7 +32,7 @@ done
 bundle=${bundle:-io.github.$(echo "$team" | tr 'A-Z' 'a-z').sonic-colors}
 module=gSNCE8P_recomp
 generated=build-mac/module-generated
-[ -d "$generated" ] || { echo "$generated is missing: build the Mac version first"; exit 1; }
+[ -d "$generated" ] || { echo "$generated is missing: run tools/build_mac.sh first"; exit 1; }
 
 target=(-G Ninja -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_SYSTEM_PROCESSOR=arm64 -DCMAKE_OSX_SYSROOT=iphoneos
         -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_BUILD_TYPE=Release)

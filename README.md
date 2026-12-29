@@ -36,7 +36,8 @@ trademarks of their owners and are only used here to say which game this is for.
 
 You need:
 
-- a Mac with Apple silicon, about 15 GB of free space, and about half an hour
+- a Mac with Apple silicon, about 15 GB of free space, and about half an hour of
+  time, most of which the Mac works on its own
 - [Xcode](https://apps.apple.com/app/xcode/id497799835), opened once so that it
   installs its tools
 - CMake and Ninja, for example from [Homebrew](https://brew.sh):
@@ -61,30 +62,19 @@ a new folder `game` here. The game does not start if part of it is missing:
 game/cert.bin  game/disc/  game/files/  game/sys/  game/ticket.bin  game/tmd.bin
 ```
 
-### Step 3: Translate the game's code
+### Step 3: Build the Mac app
 
 ```
-cmake -S vendor/dolphin/DolRecomp -B build-dolrecomp -DCMAKE_BUILD_TYPE=Release
-cmake --build build-dolrecomp
-build-dolrecomp/dolrecomp --cpu broadway --hooks src/module/hooks.txt game/sys/main.dol SNCE8P recompiled
-```
-
-`src/module/hooks.txt` lists the places in the game where the project's own code
-(cheats, the picture format, the camera) is called. Repeat this step after
-changing it.
-
-### Step 4: Build the Mac app
-
-```
-cmake -S . -B build-mac -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
-cmake --build build-mac
-tools/package_mac.sh --copy-game
+tools/build_mac.sh --copy-game
 ```
 
 This creates `dist/Colors Recompiled.app`. Its data is in
 `~/.local/share/ColorsRecomp`: the extracted game in `Game`, textures in
 `Load/Textures/SNCE8P`, and `config.ini`. `--copy-game` is only needed the first
 time. Add `--textures DIR` to copy a texture pack too.
+
+To update later, run `git pull --recurse-submodules` and then
+`tools/build_mac.sh`.
 
 ## Put it on an iPhone or iPad
 
@@ -190,7 +180,31 @@ See the [original project](https://github.com/aleprime2007/ColorsRecomp), which
 develops those versions. This branch starts from its commit `e2ac0ef`, and only
 the Mac and iOS versions are tested here.
 
+## Known limits
+
+- Only the US version of the game works.
+- It was tested on one recent Mac and one recent iPhone, not on an iPad. Older
+  devices may need a lower resolution in the settings.
+- The first time an effect appears, a few frames can be late, see
+  [Shader list](#shader-list).
+
 ## Details
+
+### Building by hand
+`tools/build_mac.sh` does this:
+
+```
+cmake -S vendor/dolphin/DolRecomp -B build-dolrecomp -DCMAKE_BUILD_TYPE=Release
+cmake --build build-dolrecomp
+build-dolrecomp/dolrecomp --cpu broadway --hooks src/module/hooks.txt game/sys/main.dol SNCE8P recompiled
+cmake -S . -B build-mac -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
+cmake --build build-mac
+tools/package_mac.sh
+```
+
+`src/module/hooks.txt` lists the places in the game where the project's own code
+(cheats, the picture format, the camera) is called. The first three commands have
+to be repeated after changing it.
 
 ### Profile
 `src/module/SNCE8P.profdata` tells the compiler which game code runs often.
