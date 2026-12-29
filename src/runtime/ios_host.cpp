@@ -159,12 +159,15 @@ void SetLogPerformance(bool enabled, const char *frame_file) {
     FramePacing::StartLog(frame_file);
 }
 
-void SetThermalState(int state) { s_thermal_state = state; }
+void SetThermalState(int state) {
+  s_thermal_state = state;
+  VideoCommon::g_adaptive_resolution.SetThermalState(state);
+}
 
 void SetScreenPixels(double pixels) {
   // Measured with an iPhone 18 Pro Max, which is good for about three times its screen.
   // Others have less to draw, too. The rest is found out while playing.
-  VideoCommon::g_adaptive_resolution.SetExpectedCapacity(pixels * 2.4);
+  VideoCommon::g_adaptive_resolution.SetExpectedCapacity(pixels * 2.4, pixels);
 }
 
 void SetMetalLayer(void *layer) { s_layer = layer; }

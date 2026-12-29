@@ -116,6 +116,105 @@ int main() {
     Check(outcome.slow < 60 && outcome.slow_late <= 6, "hot device", outcome);
   }
   {
+    // Effects all over the screen for a second or two, again and again. The first second does not
+    // count, a game that starts is slow anyway.
+    VideoCommon::AdaptiveResolution adaptive;
+    const Outcome outcome = Play(adaptive, 4 * MINUTE, 0.75f, 1, false, [](int i, double pixels) {
+      return 0.004 + (i % 240 < 90 ? 0.018 : 0.009) * pixels;
+    });
+    Check(outcome.slow < 75 && outcome.slow_late == 0 && outcome.factor > 0.7f, "boost", outcome);
+  }
+  {
+    // A warm device gets less to do before it is too slow.
+    VideoCommon::AdaptiveResolution adaptive;
+    const auto cost = [](int, double pixels) { return 0.003 + 0.0115 * pixels; };
+    const Outcome cool = Play(adaptive, MINUTE, 1, 1, false, cost);
+    Check(cool.changes == 0, "cool", cool);
+    adaptive.SetThermalState(1);
+    const Outcome warm = Play(adaptive, MINUTE, 1, 1, false, cost);
+    Check(warm.slow == 0 && warm.changes == 1 && warm.factor > 0.8f, "warm", warm);
+  }
+  {
+    // All samples shaded, but at a resolution that is too low for the screen.
+    VideoCommon::AdaptiveResolution adaptive;
+    const Outcome outcome = Play(adaptive, MINUTE, 0.75f, 4, true, [](int, double pixels) {
+      return 0.004 + 0.020 * pixels;
+    });
+    Check(!adaptive.AllowsSupersampling(4, 0.75f) && adaptive.AllowsSupersampling(2, 0.75f) &&
+              outcome.slow < 75,
+          "supersampling given up", outcome);
+    const Outcome plain = Play(adaptive, MINUTE, 0.75f, 4, false, [](int, double pixels) {
+      return 0.004 + 0.007 * pixels;
+    });
+    Check(plain.slow == 0 && plain.factor > 0.95f, "samples for edges only", plain);
+  }
+  {
+    // The GPU is ready in time but leaves too little power for the CPU.
+    VideoCommon::AdaptiveResolution adaptive;
+    adaptive.SetThermalState(2);
+    Outcome outcome;
+    const auto begin = [&] { outcome.factor = adaptive.Begin(2151, 990, 0.75f, 4, false); };
+    begin();
+    double now = 0;
+    for (int i = 0; i < 2 * MINUTE; ++i) {
+      if (adaptive.NeedsChange()) {
+        begin();
+        ++outcome.changes;
+      }
+      const bool late = outcome.factor > 0.9f && i % 9 == 0;
+      outcome.slow += late;
+      outcome.slow_late += late && i > MINUTE;
+      adaptive.OnWork(now, now + 0.6 * PERIOD, true, adaptive.GetGeneration(), PERIOD);
+      adaptive.OnShown(late ? 2 * PERIOD : PERIOD, PERIOD);
+      now += PERIOD;
+    }
+    Check(outcome.slow < 90 && outcome.factor >= 0.8f && outcome.factor < 0.9f && outcome.changes <= 5,
+          "game held up", outcome);
+  }
+  {
+    // One that is slow for other reasons is not drawn ever worse.
+    VideoCommon::AdaptiveResolution adaptive;
+    adaptive.SetThermalState(2);
+    Outcome outcome;
+    const auto begin = [&] { outcome.factor = adaptive.Begin(2151, 990, 0.75f, 1, false); };
+    begin();
+    double now = 0;
+    for (int i = 0; i < MINUTE; ++i) {
+      if (adaptive.NeedsChange()) {
+        begin();
+        ++outcome.changes;
+      }
+      adaptive.OnWork(now, now + 0.3 * PERIOD, true, adaptive.GetGeneration(), PERIOD);
+      adaptive.OnShown(i % 4 ? PERIOD : 2 * PERIOD, PERIOD);
+      now += PERIOD;
+    }
+    Check(outcome.factor > 0.79f && outcome.changes <= 2, "slow game", outcome);
+  }
+  {
+    // Making other shaders holds up the game for some seconds. That says nothing about the GPU.
+    VideoCommon::AdaptiveResolution adaptive;
+    adaptive.SetThermalState(1);
+    Outcome outcome;
+    outcome.factor = adaptive.Begin(2151, 990, 0.75f, 4, false);
+    for (int i = 0; i < MINUTE / 2; ++i) {
+      outcome.changes += adaptive.NeedsChange();
+      adaptive.OnWork(i * PERIOD, (i + 0.4) * PERIOD, true, adaptive.GetGeneration(), PERIOD);
+      adaptive.OnShown(i < 5 * 60 && i % 5 == 0 ? 2 * PERIOD : PERIOD, PERIOD);
+    }
+    Check(outcome.changes == 0, "new shaders", outcome);
+  }
+  {
+    // Too much supersampling for the screen is not even tried.
+    VideoCommon::AdaptiveResolution adaptive;
+    adaptive.SetExpectedCapacity(2868.0 * 1320 * 2.4, 2868.0 * 1320);
+    Check(!adaptive.AllowsSupersampling(4, 0.75f) && !adaptive.AllowsSupersampling(4, 2) &&
+              adaptive.AllowsSupersampling(2, 0.75f) && adaptive.AllowsSupersampling(4, 0.5f) &&
+              adaptive.AllowsSupersampling(1, 1),
+          "supersampling that will not work out", {});
+    adaptive.SetEnabled(false);
+    Check(adaptive.AllowsSupersampling(4, 2), "supersampling without limits", {});
+  }
+  {
     VideoCommon::AdaptiveResolution adaptive;
     adaptive.SetEnabled(false);
     const Outcome outcome =

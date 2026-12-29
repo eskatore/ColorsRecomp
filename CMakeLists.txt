@@ -1109,6 +1109,14 @@ if(BUILD_TESTING)
              COMMAND moderngekko_frontend_config_gamecube_test)
 
     if(MODERNGEKKO_ENABLE_DOLPHIN_RUNTIME)
+        add_executable(moderngekko_vertex_loader_batch_test
+            tests/vertex_loader_batch_test.cpp)
+        target_include_directories(moderngekko_vertex_loader_batch_test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/vendor/dolphin/Source/Core")
+        target_link_libraries(moderngekko_vertex_loader_batch_test PRIVATE moderngekko core)
+        add_test(NAME moderngekko.vertex_loader_batch
+                 COMMAND moderngekko_vertex_loader_batch_test)
+
         add_executable(moderngekko_automation_protocol_test
             tests/automation_protocol_test.cpp
             tools/automation_protocol.cpp)
