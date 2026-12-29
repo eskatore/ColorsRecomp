@@ -146,6 +146,18 @@ static void bring_stage_camera_closer(CPUState* ctx, u32 camera, u32 manager)
         ctx->fpr[1] -= 0.5f * boost * 0.0174532925f;
 }
 
+// In a few places the cameras cover a fixed share of the remaining distance with
+// every picture. The game was made for 30 pictures per second. With 60 they would
+// catch up twice as fast, and starting to boost would no longer leave them behind.
+// This is the share that stays as far behind something moving at a steady speed.
+static void keep_camera_speed(CPUState* ctx, int share, float frame_time)
+{
+    const float pictures = frame_time * 30.0f;
+    const float wanted = (float)ctx->fpr[share];
+    if (pictures > 0.0f && pictures < 0.99f && wanted > 0.0f && wanted < 1.0f)
+        ctx->fpr[share] = wanted / (wanted + (1.0f - wanted) / pictures);
+}
+
 void colors_run_cheat(CPUState* ctx, u32 address)
 {
     const u32 cheats = colors_cheats;
@@ -200,6 +212,34 @@ void colors_run_cheat(CPUState* ctx, u32 address)
         // Called from where the stages place their camera.
         if ((cheats & COLORS_CLOSER_CAMERA) && ctx->lr == 0x8002B830u)
             bring_stage_camera_closer(ctx, ctx->gpr[3], ctx->gpr[30]);
+        break;
+    // The 3D camera has the time since the last picture in f30.
+    case 0x80028048u:
+        // It compares the distance Sonic covers per picture with fixed numbers, to
+        // tell how fast he is.
+        if ((cheats & COLORS_CAMERA_SPEED) && ctx->fpr[1] > 0.0 && ctx->fpr[1] < 1.0 / 30.0)
+            ctx->fpr[1] = 1.0f / 30.0f;
+        break;
+    case 0x80028298u:
+    case 0x80028644u:
+    case 0x800286C0u:
+        if (cheats & COLORS_CAMERA_SPEED)
+            keep_camera_speed(ctx, 28, (float)ctx->fpr[30]);
+        break;
+    case 0x80028774u:
+    case 0x8002885Cu:
+    case 0x800288C4u:
+        if (cheats & COLORS_CAMERA_SPEED)
+            keep_camera_speed(ctx, 4, (float)ctx->fpr[30]);
+        break;
+    case 0x800280D8u:
+    case 0x80028100u:
+        if (cheats & COLORS_CAMERA_SPEED)
+            keep_camera_speed(ctx, 1, (float)ctx->fpr[30]);
+        break;
+    case 0x80046040u:
+        if (cheats & COLORS_CAMERA_SPEED)
+            keep_camera_speed(ctx, 1, read_float(ctx, ctx->gpr[30]));
         break;
     default:
         break;

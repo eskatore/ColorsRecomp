@@ -1011,7 +1011,7 @@ u32 CheatBits(const Tuning &tuning) {
          (tuning.cheat_moon_jump ? COLORS_CHEAT_MOON_JUMP : 0) |
          (tuning.cheat_unlock_stages ? COLORS_CHEAT_UNLOCK_STAGES : 0) |
          (tuning.cheat_super_sonic ? COLORS_CHEAT_SUPER_SONIC : 0) |
-         (tuning.closer_camera ? COLORS_CLOSER_CAMERA : 0);
+         (tuning.closer_camera ? COLORS_CLOSER_CAMERA : 0) | COLORS_CAMERA_SPEED;
 }
 
 void ApplyStatsOverlay(bool show) {

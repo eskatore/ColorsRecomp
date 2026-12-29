@@ -12,3 +12,13 @@
 8015ED24 unlocked stages were read
 8027E744 options menu asks whether Super Sonic is available
 8005DEDC a camera gets its perspective
+80028048 the 3D camera turns Sonic's speed into a distance per picture
+80028298 share the 3D camera follows by, before it is limited to 1
+80028644 the same
+800286C0 the same
+80028774 the same
+8002885C the same
+800288C4 the same
+800280D8 share the 3D camera tilts by, in the air
+80028100 share the 3D camera tilts by, on the ground
+80046040 share the 2D camera turns by

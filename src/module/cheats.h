@@ -18,6 +18,8 @@ enum {
     COLORS_WIDE_PICTURE = 1 << 8,
     // Not a cheat either: the camera of the stages stays closer to Sonic.
     COLORS_CLOSER_CAMERA = 1 << 9,
+    // Always on: the cameras follow Sonic at the speed they have at 30 fps.
+    COLORS_CAMERA_SPEED = 1 << 10,
 };
 
 #endif

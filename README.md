@@ -161,9 +161,12 @@ with the gear button on the iPhone. They are stored in `config.ini`:
 drawn with the exact shape of the picture, so nothing is stretched, and the game
 is told about it too, so objects appear at the real edge of the picture.
 
-`closer_camera=true` moves the camera of the stages about an eighth closer to
-Sonic and halves how far the view widens while boosting. The camera moves instead
-of zooming in, so the scenery keeps its size. `false` is the original camera.
+The camera keeps the distance, height and view angle of the original, in 2D, in
+3D and while boosting. A wide screen only adds more to see at the sides. The
+original catches up with Sonic by a fixed amount per picture, which made it twice
+as fast at 60 fps; that is corrected, so boosting leaves the camera behind as far
+as it did at 30 fps. `closer_camera=true` instead moves the camera about an eighth
+closer and halves how far the view widens while boosting.
 
 The default controller mapping matches the button prompts of the game's
 GameCube mode: jump on A, boost on X, crouch and slide on B, Wisps and Super
