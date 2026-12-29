@@ -4,8 +4,8 @@
 <dict>
   <key>CFBundleExecutable</key><string>SonicColors</string>
   <key>CFBundleIdentifier</key><string>@BUNDLE_ID@</string>
-  <key>CFBundleName</key><string>Sonic Colors</string>
-  <key>CFBundleDisplayName</key><string>Sonic Colors</string>
+  <key>CFBundleName</key><string>Colors Recompiled</string>
+  <key>CFBundleDisplayName</key><string>Colors</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>CFBundlePackageType</key><string>APPL</string>

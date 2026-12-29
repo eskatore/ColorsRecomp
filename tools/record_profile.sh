@@ -27,5 +27,6 @@ cmake --build "$build" --parallel "${JOBS:-8}"
 rm -f "$build"/*.profraw
 LLVM_PROFILE_FILE="$root/$build/play-%p.profraw" build-mac/moderngekko-build/ColorsRecomp \
     --game game --module "$build/$module.dylib" "$@" || true
-xcrun llvm-profdata merge -o src/module/SNCE8P.profdata "$build"/*.profraw
+# The names of file-local functions contain the path of this folder.
+xcrun llvm-profdata merge --no-function=';' -o src/module/SNCE8P.profdata "$build"/*.profraw
 echo "src/module/SNCE8P.profdata is new. Build the Mac and iPhone versions again to use it."

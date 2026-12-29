@@ -10,3 +10,5 @@
 /recompiled/
 /*_old/
 /dist/
+/ios/icon.local.png
+.DS_Store

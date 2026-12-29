@@ -1,27 +1,125 @@
-![Sonic Colors Recompiled Logo](resources/logo.png)
+<img src="ios/icon.png" width="128" alt="">
 
----
+# Colors Recompiled for Mac and iPhone
 
-Sonic Colors Recompiled is a project that aims to port the original **Sonic Colors** from the Nintendo Wii to PC. It runs the game on **ModernGekko**, a Dolphin-derived runtime for static recompilations.
+This fork of [ColorsRecomp](https://github.com/aleprime2007/ColorsRecomp) by
+aleprime2007 runs **Sonic Colors** for the Wii natively on Macs with Apple silicon
+and on iPhones and iPads. The code of the game is translated and compiled ahead of
+time, so it needs no jailbreak and no just-in-time compilation. The rest runs on
+**ModernGekko**, a runtime derived from Dolphin.
 
+## Bring your own game
 
-## Main Features
+**This repository contains no part of the game**: no disc image, no code, pictures,
+music or keys, and no download link for them. You need your own disc of the US
+version (`SNCE8P`), and you build the app yourself from your own copy of it.
 
-- **Support for 4K**
-- **60 FPS**
-- **Widescreen Support (Extremely Experimental)**
-- **Graphics Mods and Custom Texture Loading**
-- **Dynamic Input Textures (controller button prompts)**
-- **Anti-Aliasing (MSAA and supersampled AA)**
-- **Native macOS and iPhone/iPad apps for Apple Silicon**
-- **Settings for picture, textures, performance, sound, controller mapping and cheats**
+There are no finished apps to download here, on purpose. A finished app contains
+the translated code of the game, which belongs to Sega. For the same reason, keep
+the apps you build on your own devices and do not pass them on.
 
+This is an unofficial project by fans. It is not affiliated
+with, or endorsed by, Sega, Sonic Team or Nintendo. Sonic Colors and the names in it are
+trademarks of their owners and are only used here to say which game this is for.
+
+## Features
+
+- Native apps for macOS 14 and iOS/iPadOS 17 or later, drawn with Metal
+- 60 fps, up to and above the full resolution of the screen, with anti-aliasing
+- Fills wide screens without stretching: you see more of the level instead
+- Resolution that adapts by itself, to keep the speed when an iPhone gets warm
+- Controllers over Bluetooth or USB-C, with a mapping for every button
+- Texture packs, graphics mods and button prompts, as for Dolphin
+- Settings for picture, camera, textures, performance, sound, controller and cheats
+
+## Build it on a Mac
+
+You need:
+
+- a Mac with Apple silicon, about 15 GB of free space, and about half an hour
+- [Xcode](https://apps.apple.com/app/xcode/id497799835), opened once so that it
+  installs its tools
+- CMake and Ninja, for example from [Homebrew](https://brew.sh):
+  `brew install cmake ninja`
+- your own copy of the disc, made with a Wii, and
+  [Dolphin](https://dolphin-emu.org) to extract it
+
+### Step 1: Get the source
+
+```
+git clone --recursive https://github.com/eskatore/ColorsRecomp
+cd ColorsRecomp
+```
+
+### Step 2: Extract your disc
+
+In Dolphin, right-click the game and choose Properties > Filesystem. Right-click
+the data partition, extract the entire partition, and put everything from it into
+a new folder `game` here. The game does not start if part of it is missing:
+
+```
+game/cert.bin  game/disc/  game/files/  game/sys/  game/ticket.bin  game/tmd.bin
+```
+
+### Step 3: Translate the game's code
+
+```
+cmake -S vendor/dolphin/DolRecomp -B build-dolrecomp -DCMAKE_BUILD_TYPE=Release
+cmake --build build-dolrecomp
+build-dolrecomp/dolrecomp --cpu broadway --hooks src/module/hooks.txt game/sys/main.dol SNCE8P recompiled
+```
+
+`src/module/hooks.txt` lists the places in the game where the project's own code
+(cheats, the picture format, the camera) is called. Repeat this step after
+changing it.
+
+### Step 4: Build the Mac app
+
+```
+cmake -S . -B build-mac -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
+cmake --build build-mac
+tools/package_mac.sh --copy-game
+```
+
+This creates `dist/Colors Recompiled.app`. Its data is in
+`~/.local/share/ColorsRecomp`: the extracted game in `Game`, textures in
+`Load/Textures/SNCE8P`, and `config.ini`. `--copy-game` is only needed the first
+time. Add `--textures DIR` to copy a texture pack too.
+
+## Put it on an iPhone or iPad
+
+Build the Mac app first, then:
+
+1. Add your Apple ID in Xcode under Settings > Accounts. A free one should do, but
+   its apps stop working after 7 days and have to be installed again. This was only
+   tested with a paid developer account.
+2. Connect the device, trust the Mac, and turn on Settings > Privacy & Security >
+   Developer Mode on the device.
+3. Find your team ID. It is on
+   [developer.apple.com](https://developer.apple.com/account) under Membership. With
+   a free account, build any app for the device in Xcode once and take what
+   follows `OU=` in the output of
+   `security find-certificate -c "Apple Development" -p | openssl x509 -noout -subject`.
+4. Find the identifier of the device with `xcrun devicectl list devices`.
+5. Build and install:
+
+```
+tools/build_ios.sh --team TEAMID --install DEVICE --copy-game
+```
+
+`--copy-game` copies about 4 GB to the device and is only needed the first time.
+`--textures DIR` copies a texture pack. If iOS does not open the app, allow it on
+the device under Settings > General > VPN & Device Management.
+
+You can use a picture of your own as the icon: save it as `ios/icon.local.png`,
+1024 by 1024 pixels, before building.
 
 ## Graphics Mods, Textures and Input Prompts
 
 Graphics mods, custom textures and dynamic input textures are enabled by
-default. Everything lives in the user directory (`%APPDATA%\ColorsRecomp` on
-Windows, `~/.local/share/ColorsRecomp` on Linux):
+default. Everything lives in the user directory (`~/.local/share/ColorsRecomp` on
+a Mac or Linux, `%APPDATA%\ColorsRecomp` on Windows, and
+On My iPhone > Colors > user in the Files app):
 
 | Path | Contents |
 | --- | --- |
@@ -86,109 +184,13 @@ options (the satellite on the world map), collect 50 rings in a stage and press
 Y. Cheats are off in network games. They are based on codes by
 [Thomas83Lin](https://wiird.gamehacking.org/forum/index.php?topic=7122.0).
 
-## Building
+## Linux and Windows
 
-**NOTE 1:** To correctly build the project you need to get your original copy of Sonic Colors (SNCE8P) and extract its content into the `game` directory.
+See the [original project](https://github.com/aleprime2007/ColorsRecomp), which
+develops those versions. This branch starts from its commit `e2ac0ef`, and only
+the Mac and iOS versions are tested here.
 
-**NOTE 2:** This project was built to work on Linux based OS. However, it's possible to build on Windows using Windows Subsystem for Linux (WSL).
-
-### Step 0: Install Dependencies
-- Debian:
-`sudo apt update && sudo apt install git python cmake ninja-build`
-- Fedora:
-`sudo dnf install git python cmake ninja-build`
-- Arch Linux:
-`sudo pacman -S git python cmake ninja`
-
-### Step 1: Clone the Repository
-```
-git clone --recursive https://github.com/aleprime2007/ColorsRecomp
-cd ColorsRecomp
-```
-
-If you already cloned without submodules, initialize them:
-```
-git submodule update --init --recursive
-git -C vendor/dolphin submodule update --init --recursive
-```
-
-The runtime sources are part of this repository; `vendor/dolphin` is the
-Dolphin/RecompCore checkout that supplies the chassis, GXRuntime and the
-module template.
-
-### Step 2: Recompile `game/sys/main.dol`
-The `recompiled/` tree is generated output and is not tracked by Git. Recreate it (or refresh it after changing the game or DolRecomp) with the bundled DolRecomp:
-
-```
-cd vendor/dolphin/DolRecomp
-cmake -S . -B build
-cmake --build build
-build/dolrecomp --cpu broadway --hooks ../../../src/module/hooks.txt ../../../game/sys/main.dol SNCE8P ../../../recompiled
-cd ../../..
-```
-
-`src/module/hooks.txt` lists the places in the game where the project's own code
-(cheats, the picture format) is called. Recreate `recompiled/` after changing it.
-
-The build expects `recompiled/generated/generated.h`, `generated_smc.txt` and `chunks/*.c`.
-
-### Step 3: Build
-```
-cmake -S . -B build -G Ninja
-cmake --build build -j
-```
-
-This builds two things with bounded inner parallelism (so an unbounded `-j`
-does not OOM the machine):
-
-- **ModernGekko** in `build/moderngekko-build/` (the runner and its runtime),
-- the per-game static-recomp module `gSNCE8P_recomp.so` in
-  `build/module-build/`, copied next to the runner and into `build/modules/`.
-
-### Step 4: Run
-```
-tools/run_moderngekko.sh
-```
-
-or use the CMake target:
-
-```
-cmake --build build --target run-colors
-```
-
-Press **Alt+Enter** to toggle fullscreen and **Esc** to quit. The launcher's
-"Start in fullscreen" checkbox (or `fullscreen=true` in `config.ini`) opens the
-game fullscreen directly.
-
-Environment overrides for the runner script:
-
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `MODERNGEKKO_VIDEO` | `Vulkan` | Graphics backend (`OGL`, `Null`, ...) |
-| `MODERNGEKKO_GAME` | `./game` | Extracted game root |
-| `MODERNGEKKO_USER` | `build/ColorsRecomp-user` | ColorsRecomp user directory |
-| `MODERNGEKKO_MODULE` | auto | Explicit `g*_recomp.so` path |
-| `MODERNGEKKO_EXTRA` | empty | Extra runner arguments |
-
-### macOS app
-Build as in step 3 with `build-mac` as the build directory, then:
-
-```
-tools/package_mac.sh --copy-game --textures DIR
-```
-
-`--copy-game` and `--textures` are only needed the first time. This creates `dist/Sonic Colors.app`. Its data is in `~/.local/share/ColorsRecomp`:
-the extracted game in `Game`, textures in `Load/Textures/SNCE8P`, and `config.ini`.
-
-### iPhone and iPad app
-Needs Xcode, an Apple developer team and the macOS build above:
-
-```
-tools/build_ios.sh --team TEAMID --install DEVICE --copy-game --textures DIR
-```
-
-`--copy-game` and `--textures` are only needed the first time. The app needs no
-just-in-time compilation, because the game code is compiled ahead of time.
+## Details
 
 ### Profile
 `src/module/SNCE8P.profdata` tells the compiler which game code runs often.
@@ -220,3 +222,17 @@ Batching is disabled automatically for REL modules, dispatch tracing
 (`STATICRECOMP_TRACE_FILE`), dispatch sampling
 (`STATICRECOMP_DISPATCH_SAMPLES`) and lockstep verification
 (`STATICRECOMP_LOCKSTEP`), which all assume one block per dispatch.
+
+## Licence and credits
+
+GPL-3.0, see [LICENSE](LICENSE). [PROVENANCE.md](PROVENANCE.md) says where each
+part comes from. Based on the work of:
+
+- [aleprime2007/ColorsRecomp](https://github.com/aleprime2007/ColorsRecomp), the
+  recompilation of the game that this is a fork of
+- [ModernGekko and DolRecomp](https://github.com/ExpansionPak) by ExpansionPak and
+  [RecompCore](https://github.com/aharonahdoot/RecompCore) by aharonahdoot
+- [Dolphin](https://github.com/dolphin-emu/dolphin) and its contributors
+- Thomas83Lin, whose codes the cheats follow
+
+Much of the Mac and iOS version was written with the help of Claude.

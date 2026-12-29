@@ -6,7 +6,7 @@
 #
 #   tools/build_ios.sh --team TEAMID [--install DEVICE] [--copy-game] [--textures DIR]
 #
-# --copy-game copies game/ (sys and files) to the app's folder, needed once.
+# --copy-game copies game/ to the app's folder, needed once.
 # --textures copies a texture pack for SNCE8P there.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -25,6 +25,10 @@ while [ $# -gt 0 ]; do
     esac
 done
 [ -n "$team" ] || { echo "--team is required (developer.apple.com > Membership)"; exit 1; }
+for part in cert.bin disc files sys/main.dol ticket.bin tmd.bin; do
+    [ -z "$copy_game" ] || [ -e "game/$part" ] ||
+        { echo "game/$part is missing: extract the entire data partition"; exit 1; }
+done
 bundle=${bundle:-io.github.$(echo "$team" | tr 'A-Z' 'a-z').sonic-colors}
 module=gSNCE8P_recomp
 generated=build-mac/module-generated
@@ -62,7 +66,9 @@ sed "s/@BUNDLE_ID@/$bundle/" ios/Info.plist > "$app/Info.plist"
 
 icons=$out/Icons.xcassets
 mkdir -p "$icons/AppIcon.appiconset"
-cp ios/icon.png "$icons/AppIcon.appiconset/icon.png"
+icon=ios/icon.png
+[ ! -f ios/icon.local.png ] || icon=ios/icon.local.png
+cp "$icon" "$icons/AppIcon.appiconset/icon.png"
 echo '{"info":{"version":1,"author":"xcode"}}' > "$icons/Contents.json"
 echo '{"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"version":1,"author":"xcode"}}' \
     > "$icons/AppIcon.appiconset/Contents.json"

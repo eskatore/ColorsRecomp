@@ -51,6 +51,18 @@ needed for Wii support. Its ModernGekko-specific tail is:
 - `8b47e90bf6` (`support mod hooks and yielding fallback jit`): code-mod host
   calls and explicit fallback-JIT return to covered native code.
 
+## Mac and iOS version
+
+The commits after `e2ac0ef` add the macOS and iOS apps. They use the branch
+`apple-silicon-ios` of `https://github.com/eskatore/ColorsRecompCore`, a fork of
+`https://github.com/aleprime2007/ColorsRecompCore`, as `vendor/dolphin`.
+
+- `src/module/SNCE8P.profdata` holds measurements made while playing: how often
+  each translated function and branch ran. It contains no code of the game.
+- `src/module/hooks.txt` and `src/module/cheats.c` name addresses in the game. The
+  cheats follow codes that Thomas83Lin published on the WiiRd forum.
+- `ios/icon.png` was drawn for this project.
+
 No Nintendo disc image, extracted game data, keys, or copyrighted game assets
 are part of either source repository. Users and testers provide their own game
 dump.

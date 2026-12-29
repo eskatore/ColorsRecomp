@@ -1,4 +1,4 @@
-// Sonic Colors Recompiled for iPhone and iPad.
+// Colors Recompiled for iPhone and iPad.
 //
 // A start screen with the settings, the Metal view the runtime draws into, and
 // touch controls on top. The game's code is a signed library inside the app;
@@ -1033,7 +1033,7 @@ static constexpr CGFloat kStickRadius = 58;
   config.enable_60fps = g_settings.enable_60fps;
   config.show_stats = g_settings.show_stats;
   config.show_fps_in_title = false;
-  config.window_title = "Sonic Colors";
+  config.window_title = "Colors Recompiled";
 
   // For measuring one scene repeatedly: --load-state FILE, relative to Documents.
   const NSUInteger state = [arguments indexOfObject:@"--load-state"];
@@ -1106,7 +1106,7 @@ static constexpr CGFloat kStickRadius = 58;
 
 - (void)showStopped:(NSString *)message {
   UIAlertController *alert =
-      [UIAlertController alertControllerWithTitle:@"Sonic Colors"
+      [UIAlertController alertControllerWithTitle:@"Colors Recompiled"
                                           message:message
                                    preferredStyle:UIAlertControllerStyleAlert];
   // The runtime keeps process-wide state, so a new game needs a new process.
@@ -1168,7 +1168,7 @@ static constexpr CGFloat kStickRadius = 58;
   self.view.backgroundColor = [UIColor colorWithRed:0.03 green:0.07 blue:0.2 alpha:1];
 
   UILabel *title = [UILabel new];
-  title.text = @"Sonic Colors";
+  title.text = @"Colors Recompiled";
   title.font = [UIFont systemFontOfSize:44 weight:UIFontWeightHeavy];
   title.textColor = UIColor.whiteColor;
 
@@ -1245,10 +1245,10 @@ static constexpr CGFloat kStickRadius = 58;
                      @"Das ist eine andere Disc. Die App braucht die US-Version (SNCE8P).");
   else
     _status.text =
-        T(@"Game data is missing. Copy your extracted disc (the folders sys and files) to "
-          @"On My iPhone > Sonic Colors > game.",
-          @"Spieldaten fehlen. Kopiere deine entpackte Disc (Ordner sys und files) nach "
-          @"Auf meinem iPhone > Sonic Colors > game.");
+        T(@"Game data is missing. Copy everything from your extracted disc to "
+          @"On My iPhone > Colors > game.",
+          @"Spieldaten fehlen. Kopiere alles aus deiner entpackten Disc nach "
+          @"Auf meinem iPhone > Colors > game.");
 }
 
 - (void)play {

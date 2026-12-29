@@ -1,5 +1,5 @@
 #!/bin/bash
-# Packs the finished Mac build into dist/Sonic Colors.app.
+# Packs the finished Mac build into dist/Colors Recompiled.app.
 #
 # The app contains the game's translated code from your own disc, so keep it on
 # your own devices.
@@ -21,9 +21,13 @@ while [ $# -gt 0 ]; do
         *) sed -n '2,12p' "$0"; exit 1 ;;
     esac
 done
+for part in cert.bin disc files sys/main.dol ticket.bin tmd.bin; do
+    [ -z "$copy_game" ] || [ -e "game/$part" ] ||
+        { echo "game/$part is missing: extract the entire data partition"; exit 1; }
+done
 build=build-mac/moderngekko-build
 module=build-mac/module-build/gSNCE8P_recomp.dylib
-app="dist/Sonic Colors.app"
+app="dist/Colors Recompiled.app"
 user="${XDG_DATA_HOME:-$HOME/.local/share}/ColorsRecomp"
 for file in "$build/ModernGekko" "$build/ColorsRecomp" "$module"; do
     [ -f "$file" ] || { echo "$file is missing: build the Mac version first"; exit 1; }
@@ -41,7 +45,9 @@ cp -R vendor/dolphin/Data/Sys "$app/Contents/Resources/Sys"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-swift mac/make_icon.swift ios/icon.png "$work/icon.png"
+icon=ios/icon.png
+[ ! -f ios/icon.local.png ] || icon=ios/icon.local.png
+swift mac/make_icon.swift "$icon" "$work/icon.png"
 mkdir "$work/AppIcon.iconset"
 for size in 16 32 128 256 512; do
     sips -z $size $size "$work/icon.png" --out "$work/AppIcon.iconset/icon_${size}x$size.png" >/dev/null
