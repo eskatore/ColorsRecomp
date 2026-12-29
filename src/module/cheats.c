@@ -72,6 +72,80 @@ static void fill_picture_with_area_map(CPUState* ctx, u32 camera)
     ctx->fpr[1] = 2.0f * atanf(tanf(angle * 0.5f) / zoom);
 }
 
+// The part of its distance that the camera moves in. The places with a wide view
+// need it, so the further away the camera is, the less that is. A camera right at
+// its target follows a path, and Sonic is somewhere else.
+static float camera_approach(float distance)
+{
+    static const float steps[][2] = {
+        {10.0f, 0.0f}, {30.0f, 0.12f}, {40.0f, 0.12f}, {130.0f, 0.08f}, {320.0f, 0.0f}};
+    const int count = sizeof(steps) / sizeof(steps[0]);
+    if (!(distance > steps[0][0] && distance < steps[count - 1][0]))
+        return 0.0f;
+    int i = 1;
+    while (distance > steps[i][0])
+        ++i;
+    const float along = (distance - steps[i - 1][0]) / (steps[i][0] - steps[i - 1][0]);
+    return steps[i - 1][1] + along * (steps[i][1] - steps[i - 1][1]);
+}
+
+// Moves the camera of a stage towards Sonic. That is a movement and not a narrower
+// view, so the scenery keeps its size and its perspective, and Sonic stays at the
+// same height in the picture. Boosting widens the view by up to 30 degrees, which
+// makes him little more than half as large, so half of that has to do.
+static void bring_stage_camera_closer(CPUState* ctx, u32 camera, u32 manager)
+{
+    // The camera looks at a point this far above Sonic.
+    const float above_sonic = 10.8f;
+    // Cameras with a higher priority belong to the start, the goal and the bosses.
+    const u32 last_playing_priority = 3001;
+    // This one watches Sonic fall, from where the camera was before.
+    const u32 falling_priority = 6001;
+
+    static u32 active_before = 0;
+    static float share_before = 0.0f;
+    static float share = 0.0f;
+
+    const u32 entry = mem_read32(ctx, manager + 0x4C);
+    const u32 active = mem_read32(ctx, entry + 8);
+    const u32 priority = mem_read32(ctx, entry + 12);
+    if (active != active_before) {
+        active_before = active;
+        share_before = share;
+    }
+    if (priority != falling_priority) {
+        // The game fades from one camera to the next with this weight.
+        const float weight = read_float(ctx, active + 0x54);
+        const float wanted = priority <= last_playing_priority ? 1.0f : 0.0f;
+        share = weight >= 0.0f && weight < 1.0f
+                    ? share_before + weight * (wanted - share_before)
+                    : wanted;
+    }
+
+    float square = 0.0f;
+    for (u32 i = 0; i < 12; i += 4) {
+        const float difference =
+            read_float(ctx, manager + 0xB8 + i) - read_float(ctx, manager + 0xA0 + i);
+        square += difference * difference;
+    }
+    const float distance = sqrtf(square);
+    const float approach = share * camera_approach(distance);
+    if (approach > 0.0f) {
+        // The manager keeps a copy of the matrix.
+        const u32 matrices[] = {camera, manager + 0x50};
+        for (int i = 0; i < 2; ++i) {
+            const u32 up = matrices[i] + 0x1C;
+            const u32 back = matrices[i] + 0x2C;
+            write_float(ctx, up, read_float(ctx, up) + approach * above_sonic);
+            write_float(ctx, back, read_float(ctx, back) + approach * distance);
+        }
+    }
+
+    const float boost = read_float(ctx, manager + 0xD4);
+    if (boost > 0.0f)
+        ctx->fpr[1] -= 0.5f * boost * 0.0174532925f;
+}
+
 void colors_run_cheat(CPUState* ctx, u32 address)
 {
     const u32 cheats = colors_cheats;
@@ -123,6 +197,9 @@ void colors_run_cheat(CPUState* ctx, u32 address)
     case 0x8005DEDCu:
         if (cheats & COLORS_WIDE_PICTURE)
             fill_picture_with_area_map(ctx, ctx->gpr[3]);
+        // Called from where the stages place their camera.
+        if ((cheats & COLORS_CLOSER_CAMERA) && ctx->lr == 0x8002B830u)
+            bring_stage_camera_closer(ctx, ctx->gpr[3], ctx->gpr[30]);
         break;
     default:
         break;

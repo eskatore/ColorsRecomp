@@ -16,6 +16,8 @@ enum {
     COLORS_CHEAT_SUPER_SONIC = 1 << 7,
     // Not a cheat: the picture is wider than 16:9, and the game knows.
     COLORS_WIDE_PICTURE = 1 << 8,
+    // Not a cheat either: the camera of the stages stays closer to Sonic.
+    COLORS_CLOSER_CAMERA = 1 << 9,
 };
 
 #endif

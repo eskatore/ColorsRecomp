@@ -25,6 +25,10 @@ constexpr Choice kChecks[] = {{"Fast", {"Fast", "Schnell"}},
                               {"Exact", {"Exact", "Exakt"}}};
 
 constexpr Setting kSettings[] = {
+    {Section::Picture, "closer_camera", {"Camera closer to Sonic", "Kamera näher an Sonic"},
+     {"Also moves back less while boosting. Off is the original camera.",
+      "Geht auch beim Boosten weniger weit zurück. Aus ist die Kamera des Originals."},
+     &Tuning::closer_camera, {}},
     {Section::Picture, "output_scaling", {"Scaling", "Skalierung"},
      {"How the picture is fitted to the screen when the resolution is not 100%. Area average is for more than 100%.",
       "Wie das Bild an den Bildschirm angepasst wird, wenn die Auflösung nicht 100 % ist. Flächenmittel ist für mehr als 100 %."},

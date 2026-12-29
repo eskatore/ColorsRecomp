@@ -62,7 +62,7 @@ with the gear button on the iPhone. They are stored in `config.ini`:
 
 | Section | What it holds |
 | --- | --- |
-| Picture | resolution, picture format, anti-aliasing, scaling, brightness, contrast, saturation |
+| Picture | resolution, picture format, camera, anti-aliasing, scaling, brightness, contrast, saturation |
 | Textures | texture pack, compression, preloading, texture size, filtering |
 | Performance | shader compilation, display sync, CPU clock, texture checks, exact effects |
 | Sound | volume |
@@ -72,6 +72,10 @@ with the gear button on the iPhone. They are stored in `config.ini`:
 `aspect_ratio=Fill` shows more of the level on a wide screen. Every camera is
 drawn with the exact shape of the picture, so nothing is stretched, and the game
 is told about it too, so objects appear at the real edge of the picture.
+
+`closer_camera=true` moves the camera of the stages about an eighth closer to
+Sonic and halves how far the view widens while boosting. The camera moves instead
+of zooming in, so the scenery keeps its size. `false` is the original camera.
 
 The default controller mapping matches the button prompts of the game's
 GameCube mode: jump on A, boost on X, crouch and slide on B, Wisps and Super

@@ -44,6 +44,7 @@ struct Tuning
   int saturation = 100;
   int gamma = 100;
   int sharpness = 0;
+  bool closer_camera = true;
   bool fog = true;
   bool pixel_lighting = false;
   bool true_color = true;
